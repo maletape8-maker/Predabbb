@@ -1,0 +1,181 @@
+name: Lister boutons V4
+on:
+  workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: "Lien direct de l'IPA d'origine (laisser vide si tu utilises release_tag)"
+        required: false
+        default: ""
+      release_tag:
+        description: "Tag d'une Release de ce depot qui contient l'IPA"
+        required: false
+        default: ""
+permissions:
+  contents: read
+jobs:
+  liste:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Recuperer l'IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IPA_URL: ${{ inputs.ipa_url }}
+          REL_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [ -n "$REL_TAG" ]; then
+            gh release download "$REL_TAG" --repo "${{ github.repository }}" --pattern '*.ipa' --output game.ipa
+          elif [ -n "$IPA_URL" ]; then
+            URL="$IPA_URL"
+            case "$URL" in
+              *dropbox.com*) URL=$(echo "$URL" | sed -E 's/[?&]dl=0//; s/[?&]raw=1//'); case "$URL" in *\?*) URL="$URL&dl=1";; *) URL="$URL?dl=1";; esac ;;
+              *mediafire.com/file*|*mediafire.com/view*)
+                curl -sL -A "Mozilla/5.0" "$URL" -o page.html
+                D=$(grep -oE 'https://download[0-9]*\.mediafire\.com/[^"]+' page.html | head -1)
+                [ -z "$D" ] && D=$(grep -oE 'aria-label="Download file"[^>]*href="[^"]+"|href="[^"]+"[^>]*aria-label="Download file"' page.html | grep -oE 'https://[^"]+' | head -1)
+                if [ -z "$D" ]; then echo "Lien MediaFire non resolu : utilise un lien direct (Release GitHub ou Dropbox)"; exit 1; fi
+                URL="$D" ;;
+            esac
+            echo "Telechargement depuis : ${URL%%\?*}"
+            curl -L --fail -A "Mozilla/5.0" -o game.ipa "$URL"
+          elif [ -f game.ipa ]; then
+            echo "game.ipa trouve dans le depot"
+          else
+            echo "Aucun IPA : renseigne ipa_url ou release_tag"; exit 1
+          fi
+          ls -la game.ipa
+          if [ "$(head -c 2 game.ipa)" != "PK" ]; then
+            echo "ERREUR : le fichier telecharge n'est pas un IPA (ce n'est pas un zip). Debut du fichier :"
+            head -c 300 game.ipa; echo
+            echo "=> Ton lien n'est pas un lien direct. Utilise une Release GitHub ou un lien Dropbox."
+            exit 1
+          fi
+      - name: Dezipper l'IPA et installer UnityPy
+        run: |
+          mkdir ipa && unzip -q game.ipa -d ipa
+          pip install UnityPy
+      - name: Ecrire le script
+        run: |
+          cat > liste_boutons_debug.py <<'PYEOF'
+          import os, re, struct, sys, collections
+          import UnityPy
+
+          app = sys.argv[1]
+          env = UnityPy.load(os.path.join(app, "Data"))
+          print("VERSION 4")
+          by_file = {}
+          for o in env.objects:
+              by_file.setdefault(os.path.basename(o.assets_file.name).lower(), {})[o.path_id] = o
+
+          script_cache = {}
+          def class_of(o):
+              try:
+                  raw = o.get_raw_data()
+                  sc_file, sc_id = struct.unpack_from("<iq", raw, 16)
+                  key = (os.path.basename(o.assets_file.name), sc_file, sc_id)
+                  if key in script_cache:
+                      return script_cache[key]
+                  if sc_file == 0:
+                      f = os.path.basename(o.assets_file.name).lower()
+                  else:
+                      ext = o.assets_file.externals[sc_file - 1]
+                      f = os.path.basename(ext.path.replace("\\", "/")).lower()
+                  so = by_file.get(f, {}).get(sc_id)
+                  if so is None:
+                      for k, v in by_file.items():
+                          if k.startswith(f) or f.startswith(k):
+                              so = v.get(sc_id)
+                              if so is not None:
+                                  break
+                  name = so.read().m_ClassName if so is not None else None
+                  script_cache[key] = name
+                  return name
+              except Exception:
+                  return None
+
+          def pid(p):
+              for a in ("path_id", "m_PathID"):
+                  if hasattr(p, a):
+                      return getattr(p, a)
+              return None
+
+          def strings(o, limit=10):
+              try:
+                  raw = o.get_raw_data()[28:]
+              except Exception:
+                  return []
+              out = []
+              for m in re.finditer(rb"[A-Za-z_][A-Za-z0-9_ ./\-]{2,60}", raw):
+                  t = m.group().decode("ascii", "ignore").strip()
+                  if t and t not in out:
+                      out.append(t)
+                  if len(out) >= limit:
+                      break
+              return out
+
+          lines = []
+          def dump_go(fname, go_id, depth, maxdepth):
+              o = by_file[fname].get(go_id)
+              if o is None or depth > maxdepth or len(lines) > 700:
+                  return
+              try:
+                  g = o.read()
+              except Exception as e:
+                  lines.append("  " * depth + "(GameObject illisible)")
+                  return
+              comps = []
+              tr = None
+              for c in g.m_Component:
+                  p = getattr(c, "component", c)
+                  co = by_file[fname].get(pid(p))
+                  if co is None:
+                      continue
+                  tn = co.type.name
+                  if tn in ("Transform", "RectTransform"):
+                      tr = co
+                      continue
+                  if tn == "MonoBehaviour":
+                      cn = class_of(co) or "MonoBehaviour?"
+                      st = strings(co, 6)
+                      comps.append(cn + (" " + str(st) if st and cn not in ("UIWidgetContainer",) and re.search(r"Button|Message|Popup|Label|Settings|Debug|Click|Listener|Toggle|Checkbox|Hook|Text", cn) else ""))
+                  else:
+                      comps.append(tn)
+              lines.append("%s- %s [id=%d]  { %s }" % ("  " * depth, g.m_Name, go_id, ", ".join(comps)))
+              if tr is not None:
+                  try:
+                      t = tr.read()
+                      for ch in t.m_Children:
+                          cto = by_file[fname].get(pid(ch))
+                          if cto is None:
+                              continue
+                          cgo = pid(cto.read().m_GameObject)
+                          dump_go(fname, cgo, depth + 1, maxdepth)
+                  except Exception as e:
+                      lines.append("  " * (depth + 1) + "(enfants illisibles: %s)" % str(e)[:60])
+
+          def root_go_of_class(cls, fname):
+              for pid_, o in by_file[fname].items():
+                  if o.type.name == "MonoBehaviour" and class_of(o) == cls:
+                      raw = o.get_raw_data()
+                      return struct.unpack_from("<q", raw, 4)[0]
+
+          for cls, depth in (("DebugSettingsPopup", 8), ("SettingsPopup", 7)):
+              lines.append("")
+              lines.append("######## PREFAB %s (resources.assets) ########" % cls)
+              r = root_go_of_class(cls, "resources.assets")
+              if r is None:
+                  lines.append("introuvable")
+                  continue
+              dump_go("resources.assets", r, 0, depth)
+          print("\n".join(lines))
+          PYEOF
+      - name: Lister les boutons
+        run: |
+          APP=$(ls -d ipa/Payload/*.app | head -1)
+          echo "Dossier : $APP/Data"
+          python3 liste_boutons_debug.py "$APP" 2>&1 | tee liste.txt
+          echo "---- lignes trouvees : $(grep -c 'GameObject=' liste.txt)"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: liste-boutons-v4
+          path: liste.txt
