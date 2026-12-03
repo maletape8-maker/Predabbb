@@ -378,19 +378,40 @@ jobs:
                   sys.exit('ERREUR : segment __TEXT introuvable')
               nsec = struct.unpack('<I', data[tp + 64:tp + 68])[0]
               sec_end = 0
+              min_off = 0
               for k in range(nsec):
                   so = tp + 72 + 80 * k
                   sa, ss = struct.unpack('<QQ', data[so + 32:so + 48])
                   sec_end = max(sec_end, sa + ss)
-              AV = (sec_end + 15) & ~15
-              AR = AV - tb
-              room = ts[1] + ts[4] - AV
-              print('vide en fin de __TEXT : %d octets a 0x%X' % (room, AR))
-              if room < 0x300:
-                  sys.exit('ERREUR : pas assez de place libre en fin de __TEXT (%d octets)' % room)
-              z0 = foff(AR)
-              if any(data[z0:z0 + 0x300]):
-                  sys.exit('ERREUR : la zone libre en fin de __TEXT n\'est pas vide. Rien n\'est modifie.')
+                  fo_ = struct.unpack('<I', data[so + 48:so + 52])[0]
+                  if fo_ and (min_off == 0 or fo_ < min_off):
+                      min_off = fo_
+              sizeofcmds = struct.unpack('<I', data[off0 + 20:off0 + 24])[0]
+              NEED = 0x300
+              AR = None
+              room = 0
+              # choix 1 : espace vide entre les load commands et le debut du code (en haut de __TEXT, plusieurs Ko en general)
+              gap = min_off - (32 + sizeofcmds)
+              print('espace libre apres les load commands : %d octets' % gap)
+              if ts[3] == 0 and min_off and gap >= NEED + 0x100:
+                  c = (min_off - NEED) & ~15
+                  zc = foff(c)
+                  if not any(data[zc:zc + NEED]):
+                      AR, room = c, NEED
+                      print('zone choisie : apres les load commands, a 0x%X' % AR)
+              # choix 2 : vide en fin de __TEXT
+              if AR is None:
+                  AV = (sec_end + 15) & ~15
+                  r2 = ts[1] + ts[4] - AV
+                  print('vide en fin de __TEXT : %d octets' % r2)
+                  if r2 >= NEED:
+                      c = AV - tb
+                      zc = foff(c)
+                      if not any(data[zc:zc + NEED]):
+                          AR, room = c, r2
+                          print('zone choisie : fin de __TEXT, a 0x%X' % AR)
+              if AR is None:
+                  sys.exit('ERREUR : aucune zone libre assez grande (%d octets apres les load commands, fin de __TEXT trop petite). Rien n\'est modifie.' % gap)
               def A_ldr(rt, rn, imm):
                   return 0xF9400000 | ((imm // 8) << 10) | (rn << 5) | rt
               def A_str(rt, rn, imm):
