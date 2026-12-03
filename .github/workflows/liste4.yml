@@ -592,7 +592,7 @@ jobs:
           0x43CE3C 0x2974 ~SettingsPopup.zone_Init_LoadAllButtons_AddButton
           0x43FA40 0x2C8 SettingsButton.InitButton
           0x442848 0x300 ~SettingsButton.suite_InitButton
-          0x441C10 0x4C0 ~lambdas_ligne_TopRun
+          0x543DA8 0x300 ~SetSpriteParNom
           EOF
           cat > patches.txt <<'EOF'
           # Blitz : vitesse de course x2, activee/desactivee par le bouton Debug (voir le bloc 'interrupteur Blitz' dans tool.py). Game.Speed(time, speedInfo) renvoie min + t*(max-min), ou max une fois la montee finie.
