@@ -497,37 +497,16 @@ jobs:
               a.e(0xD65F03C0)
               assert STATEFN + 4 * len(a.w) <= HOOK
               code2 = a.w + [0xD503201F] * ((HOOK - STATEFN) // 4 - len(a.w))
-              # (c) crochet appele a la place de InitButton de la ligne Top Run : fait l'appel d'origine puis fabrique notre ligne
+              # (c) crochet place sur l'appel InitButton de la ligne "Pays" : on remplace son clic, son texte et son icone par les notres, puis on appelle InitButton
               a = Asm(HOOK)
-              a.e(A_stp_pre(29, 30, -0x50))
+              a.e(A_stp_pre(29, 30, -0x30))
               a.e(A_add(29, 31, 0))
-              a.e(A_stp(20, 21, 0x10))
-              a.e(A_stp(22, 23, 0x20))
-              a.bl(0x43FA40)                                        # InitButton(ligne Top Run) : appel d'origine
-              a.e(A_ldr(20, 19, 0x98))                              # parent
-              a.e(A_ldr(21, 19, 0x68))                              # modele
-              a.e(A_mov(0, 21))
-              a.e(A_movz(1, 0))
-              a.bl(0xAF50FC)
-              a.e(A_mov(2, 0))
-              a.e(A_ldr(3, 26, 0))                                  # MethodInfo d'Instantiate
-              a.e(A_movz(0, 0))
-              a.e(A_mov(1, 20))
-              a.bl(0xEA8CC0)                                        # nouvelle ligne = Instantiate
-              a.e(A_mov(20, 0))
-              a.ldr_slot(1, 8, NAME_SLOT)
-              a.e(A_mov(0, 20))
-              a.e(A_movz(2, 0))
-              a.bl(0xB095F8)                                        # nom
-              a.e(A_ldr(0, 27, 0))
-              a.bl(0x19BE420)                                       # new SettingsButtonPayload
-              a.e(A_mov(21, 0))
-              a.bl(0x43F90C)                                        # ctor
+              a.e(A_stp(22, 23, 0x10))
               a.ldr_slot(8, 8, ICON_SLOT)
-              a.e(A_str(8, 21, 0x38))                               # icone
+              a.e(A_str(8, 21, 0x38))                               # icone (nom de sprite)
               # delegate de clic = notre code
               a.ldr_slot(22, 8, 0x2E1B640)
-              a.e(A_ldr(0, 28, 0))
+              a.ldr_slot(0, 8, 0x2E06028)
               a.bl(0x19BE420)
               a.e(A_mov(23, 0))
               a.e(A_movz(1, 0))
@@ -537,13 +516,6 @@ jobs:
               a.addr_of(9, CLICKFN)
               a.e(A_str(9, 23, 0x10))                               # method_ptr = notre fonction
               a.e(A_str(23, 21, 0x28))
-              # icone et titre : delegates de la ligne Top Run (deja crees)
-              a.e(A_ldr(8, 24, 0))
-              a.e(A_ldr(8, 8, 0xB8))
-              a.e(A_ldr(9, 8, 0xD0))
-              a.e(A_str(9, 21, 0x30))
-              a.e(A_ldr(9, 8, 0xD8))
-              a.e(A_str(9, 21, 0x10))
               # delegate de texte d'etat = notre code
               a.ldr_slot(22, 8, 0x2E1B658)
               a.ldr_slot(0, 8, 0x2E0A168)
@@ -558,17 +530,16 @@ jobs:
               a.e(A_str(23, 21, 0x18))
               a.e(A_mov(0, 20))
               a.e(A_mov(1, 21))
-              a.bl(0x43FA40)                                        # InitButton(notre ligne)
-              a.e(A_ldp(22, 23, 0x20))
-              a.e(A_ldp(20, 21, 0x10))
-              a.e(A_ldp_post(29, 30, 0x50))
+              a.bl(0x43FA40)                                        # InitButton(ligne Pays modifiee)
+              a.e(A_ldp(22, 23, 0x10))
+              a.e(A_ldp_post(29, 30, 0x30))
               a.e(0xD65F03C0)
               code3 = a.w
               total = (HOOK - AR) + 4 * len(code3)
               print('code de la nouvelle ligne : %d octets' % total)
               if total > room or total > 0x300:
                   sys.exit('ERREUR : code trop grand pour la zone libre')
-              HSITE = 0x43EB90
+              HSITE = 0x43E080
               put(HSITE, [b_(HSITE, HOOK, True)], [b_(HSITE, 0x43FA40, True)])
               o = foff(AR)
               for i, w in enumerate(code1):
@@ -578,7 +549,7 @@ jobs:
               for i, w in enumerate(code3):
                   data[o + 0x80 + 4 * i:o + 0x80 + 4 * i + 4] = struct.pack('<I', w)
               n += 1
-              print('nouvelle ligne Blitz x2 : OK (crochet 0x%X -> 0x%X)' % (HSITE, HOOK))
+              print('ligne Pays remplacee par Blitz x2 : OK (crochet 0x%X -> 0x%X)' % (HSITE, HOOK))
               if n == 0:
                   sys.exit('ERREUR : aucune modification dans patches.txt')
               with zipfile.ZipFile('patched.ipa', 'w') as zo:
