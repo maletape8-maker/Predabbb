@@ -109,6 +109,7 @@ jobs:
               from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
               from collections import Counter
               md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+              md.skipdata = True
               out = []
               lslot = {}      # numero de ligne -> adresse d'emplacement (texte / classe)
               funcs = []      # [id, ensemble des emplacements] pour chaque fonction qui commence par son initialisation
@@ -375,17 +376,8 @@ jobs:
           PYEOF
           cat > targets.txt <<'EOF'
           # rva longueur nom
-          0x4429A8 0x58 SettingsButton.OnClick
+          0x43CE3C 0x2974 ~SettingsPopup.zone_Init_LoadAllButtons_AddButton
           0x43FA40 0x2C8 SettingsButton.InitButton
-          0x442848 0x160 SettingsButton.SetupButton
-          0x43F7B0 0x15C SettingsPopup.AddDivider
-          0x43F90C 0x38 SettingsButtonPayload.ctor
-          0x440C0C 0x1680 SettingsPopup.lambdas_LoadAllButtons
-          0x4429FC 0x48 ~SettingsButton.fonction_appelee_par_OnClick
-          0x442A44 0x200 ~SettingsButton.suite_SetupButton
-          0x43C800 0x29B0 ~zone_avant_AddDivider_(Init_LoadAllButtons_AddButton)
-          0x43FD08 0xF04 ~zone_entre_InitButton_et_lambdas
-          0x44228C 0x5BC ~zone_apres_lambdas
           EOF
           cat > patches.txt <<'EOF'
           # Blitz : vitesse de course x2, activee/desactivee par le bouton Debug (voir le bloc 'interrupteur Blitz' dans tool.py). Game.Speed(time, speedInfo) renvoie min + t*(max-min), ou max une fois la montee finie.
