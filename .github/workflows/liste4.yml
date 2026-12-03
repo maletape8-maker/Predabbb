@@ -1,19 +1,26 @@
-name: Lister boutons V4
+name: Patch IPA (blitz bouton Debug + clavier fleches/ZQSD + 12 mots)
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: "disasm = lire les fonctions du jeu ; patch = appliquer les modifications et fabriquer l'IPA"
+        type: choice
+        options:
+          - disasm
+          - patch
+        default: patch
       ipa_url:
-        description: "Lien direct de l'IPA d'origine (laisser vide si tu utilises release_tag)"
+        description: "Lien direct de l'IPA (laisser vide si tu utilises release_tag)"
         required: false
         default: ""
       release_tag:
-        description: "Tag d'une Release de ce depot qui contient l'IPA"
+        description: "Tag d'une Release de ce depot qui contient l'IPA (marche meme en prive)"
         required: false
         default: ""
 permissions:
   contents: read
 jobs:
-  liste:
+  patch:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -50,132 +57,244 @@ jobs:
             echo "=> Ton lien n'est pas un lien direct. Utilise une Release GitHub ou un lien Dropbox."
             exit 1
           fi
-      - name: Dezipper l'IPA et installer UnityPy
+      - name: Outils
         run: |
-          mkdir ipa && unzip -q game.ipa -d ipa
-          pip install UnityPy
-      - name: Ecrire le script
-        run: |
-          cat > liste_boutons_debug.py <<'PYEOF'
-          import os, re, struct, sys, collections
-          import UnityPy
-
-          app = sys.argv[1]
-          env = UnityPy.load(os.path.join(app, "Data"))
-          print("VERSION 4")
-          by_file = {}
-          for o in env.objects:
-              by_file.setdefault(os.path.basename(o.assets_file.name).lower(), {})[o.path_id] = o
-
-          script_cache = {}
-          def class_of(o):
-              try:
-                  raw = o.get_raw_data()
-                  sc_file, sc_id = struct.unpack_from("<iq", raw, 16)
-                  key = (os.path.basename(o.assets_file.name), sc_file, sc_id)
-                  if key in script_cache:
-                      return script_cache[key]
-                  if sc_file == 0:
-                      f = os.path.basename(o.assets_file.name).lower()
-                  else:
-                      ext = o.assets_file.externals[sc_file - 1]
-                      f = os.path.basename(ext.path.replace("\\", "/")).lower()
-                  so = by_file.get(f, {}).get(sc_id)
-                  if so is None:
-                      for k, v in by_file.items():
-                          if k.startswith(f) or f.startswith(k):
-                              so = v.get(sc_id)
-                              if so is not None:
-                                  break
-                  name = so.read().m_ClassName if so is not None else None
-                  script_cache[key] = name
-                  return name
-              except Exception:
-                  return None
-
-          def pid(p):
-              for a in ("path_id", "m_PathID"):
-                  if hasattr(p, a):
-                      return getattr(p, a)
-              return None
-
-          def strings(o, limit=10):
-              try:
-                  raw = o.get_raw_data()[28:]
-              except Exception:
-                  return []
-              out = []
-              for m in re.finditer(rb"[A-Za-z_][A-Za-z0-9_ ./\-]{2,60}", raw):
-                  t = m.group().decode("ascii", "ignore").strip()
-                  if t and t not in out:
-                      out.append(t)
-                  if len(out) >= limit:
+          pip install capstone
+          cat > tool.py <<'PYEOF'
+          import sys, struct, zipfile, plistlib, re, os, hashlib
+          mode = sys.argv[1]
+          z = zipfile.ZipFile('game.ipa')
+          plist = [n for n in z.namelist() if re.match(r'Payload/[^/]+\.app/Info\.plist$', n)][0]
+          base = plist[:-len('Info.plist')]
+          exe = plistlib.loads(z.read(plist))['CFBundleExecutable']
+          exe_path = base + exe
+          data = bytearray(z.read(exe_path))
+          print('executable :', exe_path, len(data), 'octets')
+          off0 = 0
+          magic = struct.unpack('>I', data[:4])[0]
+          if magic in (0xCAFEBABE, 0xCAFEBABF):
+              n = struct.unpack('>I', data[4:8])[0]
+              for i in range(n):
+                  cpu, sub, off, size, al = struct.unpack('>IIIII', data[8 + 20 * i:28 + 20 * i])
+                  if cpu == 0x0100000C:
+                      off0 = off
                       break
-              return out
-
-          lines = []
-          def dump_go(fname, go_id, depth, maxdepth):
-              o = by_file[fname].get(go_id)
-              if o is None or depth > maxdepth or len(lines) > 700:
-                  return
-              try:
-                  g = o.read()
-              except Exception as e:
-                  lines.append("  " * depth + "(GameObject illisible)")
-                  return
-              comps = []
-              tr = None
-              for c in g.m_Component:
-                  p = getattr(c, "component", c)
-                  co = by_file[fname].get(pid(p))
-                  if co is None:
+              else:
+                  sys.exit('ERREUR : pas de tranche arm64 dans ce binaire')
+          if struct.unpack('<I', data[off0:off0 + 4])[0] != 0xFEEDFACF:
+              sys.exit('ERREUR : ce n\'est pas un binaire arm64 (Mach-O 64 bits)')
+          ncmds = struct.unpack('<I', data[off0 + 16:off0 + 20])[0]
+          p = off0 + 32
+          segs = []
+          for _ in range(ncmds):
+              cmd, size = struct.unpack('<II', data[p:p + 8])
+              if cmd == 0x19:
+                  name = bytes(data[p + 8:p + 24]).split(b'\0')[0].decode()
+                  vmaddr, vmsize, fileoff, filesize = struct.unpack('<QQQQ', data[p + 24:p + 56])
+                  segs.append((name, vmaddr, vmsize, fileoff, filesize))
+              if cmd == 0x2C:
+                  cryptid = struct.unpack('<I', data[p + 16:p + 20])[0]
+                  if cryptid:
+                      sys.exit('ERREUR : l\'IPA est chiffre (FairPlay). Il faut un IPA dechiffre.')
+              p += size
+          tb = next(s[1] for s in segs if s[0] == '__TEXT')
+          print('base __TEXT : 0x%X' % tb)
+          def foff(rva):
+              a = tb + rva
+              for name, vmaddr, vmsize, fileoff, filesize in segs:
+                  if vmaddr <= a < vmaddr + filesize:
+                      return off0 + fileoff + (a - vmaddr)
+              sys.exit('ERREUR : RVA 0x%X hors du fichier' % rva)
+          if mode == 'disasm':
+              from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+              md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
+              out = []
+              for line in open('targets.txt'):
+                  line = line.strip()
+                  if not line or line.startswith('#'):
                       continue
-                  tn = co.type.name
-                  if tn in ("Transform", "RectTransform"):
-                      tr = co
+                  parts = line.split(None, 2)
+                  rva, ln = int(parts[0], 16), int(parts[1], 16)
+                  name = parts[2] if len(parts) > 2 else ''
+                  out.append('\n===== %s @ 0x%X (%d octets)' % (name, rva, ln))
+                  o = foff(rva)
+                  pg = {}
+                  for ins in md.disasm(bytes(data[o:o + ln]), rva):
+                      note = ''
+                      try:
+                          if ins.mnemonic == 'adrp':
+                              r_, v_ = ins.op_str.split(', #')
+                              pg[r_.strip()] = int(v_, 16)
+                          elif ins.mnemonic == 'ldr':
+                              m_ = re.match(r'w(\d+), \[x(\d+), #(0x[0-9a-f]+)\]$', ins.op_str)
+                              if m_ and ('x' + m_.group(2)) in pg:
+                                  a_ = pg['x' + m_.group(2)] + int(m_.group(3), 16)
+                                  fo_ = foff(a_)
+                                  note = '   ; donnee 0x%X = %d' % (a_, struct.unpack('<I', data[fo_:fo_ + 4])[0])
+                      except (Exception, SystemExit):
+                          note = ''
+                      out.append('0x%X: %s  %s %s%s' % (ins.address, ins.bytes.hex().upper(), ins.mnemonic, ins.op_str, note))
+              open('disasm.txt', 'w').write('\n'.join(out) + '\n')
+              print('\n'.join(out[:60]))
+          else:
+              n = 0
+              for line in open('patches.txt'):
+                  line = line.split('#')[0].strip()
+                  if not line:
                       continue
-                  if tn == "MonoBehaviour":
-                      cn = class_of(co) or "MonoBehaviour?"
-                      st = strings(co, 6)
-                      comps.append(cn + (" " + str(st) if st and cn not in ("UIWidgetContainer",) and re.search(r"Button|Message|Popup|Label|Settings|Debug|Click|Listener|Toggle|Checkbox|Hook|Text", cn) else ""))
-                  else:
-                      comps.append(tn)
-              lines.append("%s- %s [id=%d]  { %s }" % ("  " * depth, g.m_Name, go_id, ", ".join(comps)))
-              if tr is not None:
-                  try:
-                      t = tr.read()
-                      for ch in t.m_Children:
-                          cto = by_file[fname].get(pid(ch))
-                          if cto is None:
-                              continue
-                          cgo = pid(cto.read().m_GameObject)
-                          dump_go(fname, cgo, depth + 1, maxdepth)
-                  except Exception as e:
-                      lines.append("  " * (depth + 1) + "(enfants illisibles: %s)" % str(e)[:60])
-
-          def root_go_of_class(cls, fname):
-              for pid_, o in by_file[fname].items():
-                  if o.type.name == "MonoBehaviour" and class_of(o) == cls:
-                      raw = o.get_raw_data()
-                      return struct.unpack_from("<q", raw, 4)[0]
-
-          for cls, depth in (("DebugSettingsPopup", 8), ("SettingsPopup", 7)):
-              lines.append("")
-              lines.append("######## PREFAB %s (resources.assets) ########" % cls)
-              r = root_go_of_class(cls, "resources.assets")
-              if r is None:
-                  lines.append("introuvable")
-                  continue
-              dump_go("resources.assets", r, 0, depth)
-          print("\n".join(lines))
+                  rva_s, old_s, new_s = line.split()
+                  old, new = bytes.fromhex(old_s), bytes.fromhex(new_s)
+                  if len(old) != len(new) or len(old) % 4:
+                      sys.exit('ERREUR : ancien/nouveau de longueurs differentes ou pas multiple de 4 : ' + line)
+                  o = foff(int(rva_s, 16))
+                  cur = bytes(data[o:o + len(old)])
+                  if cur != old:
+                      sys.exit('ERREUR : octets differents a %s (trouve %s, attendu %s). Mauvaise version du jeu : rien n\'est modifie.' % (rva_s, cur.hex().upper(), old.hex().upper()))
+                  data[o:o + len(new)] = new
+                  n += 1
+                  print('patch OK', rva_s, old_s, '->', new_s)
+              # ---- patches calculees : interrupteur Blitz active par le bouton Debug ----
+              from array import array
+              FLAG = 0x30        # Globals.DEBUG_INTERSTITIAL_PROVIDER_SUPERAWESOME : octet statique inutilise, sert d'interrupteur
+              SLOT = 0x2E05618   # emplacement de la classe Globals (le meme que lit DebugSettings.get_IsAllowed)
+              CAVE = 0x3F0668    # DebugSettingsPopup.set_forceRefreshAdSystem : code mort (84 octets)
+              CAVE_LEN = 0x54
+              # Bouton du menu Debug qui sert d'interrupteur. Sa fonction Click() est appelee a chaque appui.
+              # Au choix : 0x385A50 FreeMemoryButton.Click | 0x38579C FPSCounterButton.Click | 0x385628 CharacterInvincibleButton.Click | 0x385548 CharacterIgnoreObstaclesButton.Click
+              CTOR = 0x385A50
+              SPEED_END = 0x2E2FE0
+              def u32(o):
+                  return struct.unpack('<I', data[o:o + 4])[0]
+              def put(rva, words, expect):
+                  o = foff(rva)
+                  cur = [u32(o + 4 * i) for i in range(len(expect))]
+                  if cur != expect:
+                      sys.exit('ERREUR : octets differents a 0x%X (trouve %s). Mauvaise version du jeu : rien n\'est modifie.' % (rva, ' '.join('%08X' % c for c in cur)))
+                  for i, w in enumerate(words):
+                      data[o + 4 * i:o + 4 * i + 4] = struct.pack('<I', w)
+              def b_(src, dst, link=False):
+                  d = (dst - src) // 4
+                  if (dst - src) % 4 or not -(1 << 25) <= d < (1 << 25):
+                      sys.exit('ERREUR : saut impossible de 0x%X vers 0x%X' % (src, dst))
+                  return (0x94000000 if link else 0x14000000) | (d & 0x3FFFFFF)
+              def adrp(rd, src, tgt):
+                  d = ((tb + tgt) >> 12) - ((tb + src) >> 12)
+                  return 0x90000000 | ((d & 3) << 29) | (((d >> 2) & 0x7FFFF) << 5) | rd
+              # 1) la zone qui sert de cache doit etre du code mort : aucun saut/appel direct vers elle
+              ts = next(s for s in segs if s[0] == '__TEXT')
+              arr = array('I')
+              arr.frombytes(bytes(data[off0 + ts[3]:off0 + ts[3] + (ts[4] // 4) * 4]))
+              base_rva = ts[1] - tb
+              for i, w in enumerate(arr):
+                  if (w & 0x7C000000) == 0x14000000:
+                      imm = w & 0x3FFFFFF
+                      if imm >> 25:
+                          imm -= 1 << 26
+                      t = base_rva + i * 4 + imm * 4
+                      if CAVE <= t < CAVE + CAVE_LEN:
+                          sys.exit('ERREUR : la zone 0x%X est appelee depuis 0x%X (pas du code mort). Rien n\'est modifie.' % (CAVE, base_rva + i * 4))
+              del arr
+              C1 = CAVE
+              C2 = CAVE + 32
+              # 2) cache 1 : Game.Speed. Double la vitesse seulement si l'interrupteur est actif
+              cave1 = [
+                  adrp(16, C1, SLOT),
+                  0xF9400000 | ((0x618 // 8) << 10) | (16 << 5) | 16,   # ldr x16,[x16,#0x618]  (classe Globals)
+                  0xB4000000 | (5 << 5) | 16,                           # cbz x16 -> fin
+                  0xF9400000 | ((0xB8 // 8) << 10) | (16 << 5) | 16,    # ldr x16,[x16,#0xb8]   (champs statiques)
+                  0x39400000 | (FLAG << 10) | (16 << 5) | 16,           # ldrb w16,[x16,#FLAG]
+                  0x34000000 | (2 << 5) | 16,                           # cbz w16 -> fin
+                  0x1E202800,                                           # fadd s0,s0,s0  (x2)
+                  b_(C1 + 28, SPEED_END),
+              ]
+              put(0x2E2FD4,
+                  [0x1E293940, 0x1F002500, b_(0x2E2FDC, C1)],
+                  [0x1E203940, 0x1E200900, 0x1E202920])
+              # 3) cache 2 : Click() du bouton choisi. Inverse l'interrupteur a chaque appui, puis lance l'action d'origine
+              orig = u32(foff(CTOR))
+              if (orig & 0x7C000000) == 0x14000000:                     # b / bl : on le recalcule pour sa nouvelle place
+                  imm = orig & 0x3FFFFFF
+                  if imm >> 25:
+                      imm -= 1 << 26
+                  moved = b_(C2 + 28, CTOR + imm * 4, link=bool(orig >> 31))
+                  tail = not (orig >> 31 == 0)
+              elif orig == 0xD65F03C0:                                  # ret
+                  moved, tail = orig, False
+              elif (orig & 0x1F000000) in (0x10000000, 0x18000000, 0x14000000) or (orig & 0x7E000000) in (0x34000000, 0x36000000) or (orig & 0xFF000010) == 0x54000000 or (orig & 0x3B000000) == 0x18000000:
+                  sys.exit('ERREUR : la 1ere instruction de Click() (%08X) depend de sa position, je ne sais pas la deplacer.' % orig)
+              else:
+                  moved, tail = orig, True
+              cave2 = [
+                  adrp(16, C2, SLOT),
+                  0xF9400000 | ((0x618 // 8) << 10) | (16 << 5) | 16,
+                  0xB4000000 | (5 << 5) | 16,                           # cbz x16 -> instruction d'origine
+                  0xF9400000 | ((0xB8 // 8) << 10) | (16 << 5) | 16,
+                  0x39400000 | (FLAG << 10) | (16 << 5) | 17,           # ldrb w17,[x16,#FLAG]
+                  0x52000231,                                           # eor w17,w17,#1
+                  0x39000000 | (FLAG << 10) | (16 << 5) | 17,           # strb w17,[x16,#FLAG]
+                  moved,
+              ]
+              if tail:
+                  cave2.append(b_(C2 + 32, CTOR + 4))
+              if 32 + 4 * len(cave2) > CAVE_LEN:
+                  sys.exit('ERREUR : cache trop petit')
+              put(C1, cave1 + [0] * 0, [u32(foff(C1) + 4 * i) for i in range(len(cave1))])
+              put(C2, cave2, [u32(foff(C2) + 4 * i) for i in range(len(cave2))])
+              put(CTOR, [b_(CTOR, C2)], [orig])
+              n += 3
+              print('interrupteur Blitz : OK (Speed 0x2E2FDC -> 0x%X, Click -> 0x%X)' % (C1, C2))
+              if n == 0:
+                  sys.exit('ERREUR : aucune modification dans patches.txt')
+              with zipfile.ZipFile('patched.ipa', 'w') as zo:
+                  for item in z.infolist():
+                      content = bytes(data) if item.filename == exe_path else z.read(item)
+                      zo.writestr(item, content, compress_type=zipfile.ZIP_DEFLATED)
+              print('patched.ipa ecrit :', os.path.getsize('patched.ipa'), 'octets,', n, 'modification(s)')
           PYEOF
-      - name: Lister les boutons
+          cat > targets.txt <<'EOF'
+          # rva longueur nom
+          0x4429A8 0x58 SettingsButton.OnClick
+          0x43FA40 0x2C8 SettingsButton.InitButton
+          0x442848 0x160 SettingsButton.SetupButton
+          0x43F7B0 0x15C SettingsPopup.AddDivider
+          0x43F90C 0x38 SettingsButtonPayload.ctor
+          0x440C0C 0x1680 SettingsPopup.lambdas_LoadAllButtons
+          EOF
+          cat > patches.txt <<'EOF'
+          # Blitz : vitesse de course x2, activee/desactivee par le bouton Debug (voir le bloc 'interrupteur Blitz' dans tool.py). Game.Speed(time, speedInfo) renvoie min + t*(max-min), ou max une fois la montee finie.
+          # On refait ce calcul dans les memes emplacements puis on double le resultat (un seul point de sortie commun).
+          # 0x2E2FA4 : apres la montee en vitesse (max), on saute sur le doublement au lieu de sortir directement
+          0x2E2FA4 0F000014 0E000014
+          # Clavier : Update saute vers notre routine au lieu de HandleControls
+          0x2F0FFC EEFEFF17 06000014
+          # Clavier : ProcessKeyCode (code mort) remplacee par : fleches/WASD -> SwipeUp/Down/Left/Right puis HandleControls
+          0x2F1014 F657BDA9F44F01A9FD7B02A9FD830091F40301AAF30300AA955201B0A8226F39E8000037081501901F2003D500914EB988105B94E8030032A8222F39751E40F9750000B5000080D298ED5A94A81240B91F1D007100010054751E40F9750000B5000080D291ED5A94A81240B91F21007101040054751E40F9750000B5000080D28AED5A94A81A40B91F01146B21030054885801F01F2003D5008D40F9088844398800003608D440B948000035B3685B94E10314AA000080D2020080D22D33209480010034A85801F01F2003D5 F85FBBA9F65701A9F44F02A9FD7B03A9FDC30091F30300AA74030010950240B975020034960640B994220091000080D2E103152A020080D28033209400FFFF34A85801F000D947F9F1345B94F70300AAE103162AE203152ABFFDFF97E00313AAE10317AA58000094EDFFFF17E00313AAFD7B43A9F44F42A9F65741A9F85FC5A8C8FEFF1711010000010000007A000000010000001201000002000000730000000200000014010000030000007100000003000000130100000400000064000000040000000000000000000000
+          # Mot du jour : plus de telechargement quand il est expire (saut direct a la fin)
+          0x56736C E00313AA 06000014
+          # routine (ancienne ProcessKeyCode) : a chaque partie, mot AU HASARD parmi 12 (SABITO, MILEA, DAARKWOZ, LIYUEE, KSJS, ORWINTER, LOLO, RANDOM, ALEXX, TREZIXX, LIANO, HGZNX), appelle InitWordHunt(mot, ~8 ans), puis enchaine sur l'appel d'origine de StartNewGame
+          0x2F10E0 00D947F9CF345B94F50300AAE1031D32E20314AA9DFDFF97E00313AAE10315AA36000094965801F0D6620491C00240F9088844398800003608D440B9480000359B685B94E10314AA000080D2020080D24733209480010034A85801F01F2003D500D947F9B7345B94F50300AAE10B0032E20314AA85FDFF97E00313AAE10315AA1E000094C00240F9088844398800003608D440B94800003585685B94E10314AA000080D2020080D24A332094E0010034A85801F01F2003D500D947F9A1345B94F50300AA21018052E20314AA6FFDFF97E00313AAE10315AAFD7B42A9F44F41A9F657C3A805000014FD7B42A9F44F41A9F657C3A8 FD7BBDA9F35301A9F51300F9F30300AA40E03BD5810180D20208C19A4080019B000C008B340300109402008B000080D201018052020080D233782894F50300AA080080D2896A6838A9000034AA06088B4929007908050091FBFFFF17A81200B9E10315AA000080D20200A252030080D249D90994E00313AAF51340F9F35341A9FD7BC3A89ECDFF1753414249544F0000004D494C454100000000444141524B574F5A004C49595545450000004B534A5300000000004F5257494E544552004C4F4C4F000000000052414E444F4D000000414C455858000000005452455A49585800004C49414E4F0000000048475A4E5800000000
+          # InitWordHunt : plus de saut quand le mot est identique (tbnz -> nop) => remise a zero des lettres a chaque appel
+          0x567750 E0020037 1F2003D5
+          # StartNewGame : a chaque partie, appelle notre routine (qui reprend ensuite l'appel d'origine bl 0x2E47DC)
+          0x2E4734 2A000094 6B320094
+          # Temps du mot : InitWordHunt utilisait l'heure du serveur (jamais connue ici => temps restant = 0s). On utilise l'heure de l'appareil (CDateTime.UtcNow)
+          0x567858 5E450094 4BFD0294
+          # Bouton Debug : SettingsPopup.Init saute le bloc qui cache _debugButton (cbz w9 -> b 0x43D804)
+          0x43D7A8 49010034 17000014
+          # Debug : DebugSettings.get_IsAllowed renvoie toujours vrai (mov w0,#1 ; ret)
+          0x341068 F44FBEA9FD7B01A9 20008052C0035FD6
+          EOF
+      - name: Executer
         run: |
-          APP=$(ls -d ipa/Payload/*.app | head -1)
-          echo "Dossier : $APP/Data"
-          python3 liste_boutons_debug.py "$APP" 2>&1 | tee liste.txt
-          echo "---- lignes trouvees : $(grep -c 'GameObject=' liste.txt)"
+          python3 tool.py "${{ inputs.mode }}"
       - uses: actions/upload-artifact@v5
+        if: ${{ inputs.mode == 'disasm' }}
         with:
-          name: liste-boutons-v4
-          path: liste.txt
+          name: disasm
+          path: disasm.txt
+
+      - uses: actions/upload-artifact@v5
+        if: ${{ inputs.mode == 'patch' }}
+        with:
+          name: patched-ipa
+          path: patched.ipa
