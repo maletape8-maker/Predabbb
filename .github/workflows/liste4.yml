@@ -107,8 +107,11 @@ jobs:
               sys.exit('ERREUR : RVA 0x%X hors du fichier' % rva)
           if mode == 'disasm':
               from capstone import Cs, CS_ARCH_ARM64, CS_MODE_ARM
+              from collections import Counter
               md = Cs(CS_ARCH_ARM64, CS_MODE_ARM)
               out = []
+              lslot = {}      # numero de ligne -> adresse d'emplacement (texte / classe)
+              funcs = []      # [id, ensemble des emplacements] pour chaque fonction qui commence par son initialisation
               for line in open('targets.txt'):
                   line = line.strip()
                   if not line or line.startswith('#'):
@@ -116,26 +119,145 @@ jobs:
                   parts = line.split(None, 2)
                   rva, ln = int(parts[0], 16), int(parts[1], 16)
                   name = parts[2] if len(parts) > 2 else ''
+                  compact = name.startswith('~')
                   out.append('\n===== %s @ 0x%X (%d octets)' % (name, rva, ln))
                   o = foff(rva)
                   pg = {}
+                  cur = None
                   for ins in md.disasm(bytes(data[o:o + ln]), rva):
                       note = ''
+                      slot = None
                       try:
                           if ins.mnemonic == 'adrp':
                               r_, v_ = ins.op_str.split(', #')
                               pg[r_.strip()] = int(v_, 16)
                           elif ins.mnemonic == 'ldr':
-                              m_ = re.match(r'w(\d+), \[x(\d+), #(0x[0-9a-f]+)\]$', ins.op_str)
+                              m_ = re.match(r'([wx])(\d+), \[x(\d+), #(0x[0-9a-f]+)\]$', ins.op_str)
+                              if m_ and ('x' + m_.group(3)) in pg:
+                                  a_ = pg['x' + m_.group(3)] + int(m_.group(4), 16)
+                                  if m_.group(1) == 'w':
+                                      fo_ = foff(a_)
+                                      v_ = struct.unpack('<I', data[fo_:fo_ + 4])[0]
+                                      note = '   ; donnee 0x%X = %d' % (a_, v_)
+                                      if m_.group(2) == '0':
+                                          cur = [v_, set()]
+                                          funcs.append(cur)
+                                  else:
+                                      slot = a_
+                          elif ins.mnemonic == 'add':
+                              m_ = re.match(r'x(\d+), x(\d+), #(0x[0-9a-f]+)$', ins.op_str)
                               if m_ and ('x' + m_.group(2)) in pg:
-                                  a_ = pg['x' + m_.group(2)] + int(m_.group(3), 16)
-                                  fo_ = foff(a_)
-                                  note = '   ; donnee 0x%X = %d' % (a_, struct.unpack('<I', data[fo_:fo_ + 4])[0])
+                                  slot = pg['x' + m_.group(2)] + int(m_.group(3), 16)
                       except (Exception, SystemExit):
                           note = ''
-                      out.append('0x%X: %s  %s %s%s' % (ins.address, ins.bytes.hex().upper(), ins.mnemonic, ins.op_str, note))
+                          slot = None
+                      if slot is not None:
+                          lslot[len(out)] = slot
+                          if cur is not None:
+                              cur[1].add(slot)
+                      if compact:
+                          out.append('0x%X: %s %s%s' % (ins.address, ins.mnemonic, ins.op_str, note))
+                      else:
+                          out.append('0x%X: %s  %s %s%s' % (ins.address, ins.bytes.hex().upper(), ins.mnemonic, ins.op_str, note))
+              # ---- lecture des textes dans global-metadata.dat ----
+              summary = ['', '===== TEXTES ET REFERENCES PAR FONCTION (id = numero lu dans le code) =====']
+              try:
+                  mn = [n for n in z.namelist() if n.endswith('global-metadata.dat')]
+                  if not mn:
+                      raise Exception('global-metadata.dat introuvable dans l\'IPA')
+                  M = z.read(mn[0])
+                  H = struct.unpack('<64i', M[:256])
+                  if (H[0] & 0xFFFFFFFF) != 0xFAB11BAF:
+                      raise Exception('en-tete metadata inconnu')
+                  summary.append('metadata version %d, %d octets' % (H[1], len(M)))
+                  pairs = [(H[i], H[i + 1]) for i in range(2, 62, 2)]
+                  lit_off = pairs[0][0]
+                  lit_n = pairs[0][1] // 8
+                  dat_off = pairs[1][0]
+                  str_off = pairs[2][0]
+                  def lit(i):
+                      if not 0 <= i < lit_n:
+                          return None
+                      l_, d_ = struct.unpack('<II', M[lit_off + 8 * i:lit_off + 8 * i + 8])
+                      return M[dat_off + d_:dat_off + d_ + l_].decode('utf-8', 'replace')
+                  def cstr(i):
+                      e = M.index(b'\0', str_off + i)
+                      return M[str_off + i:e].decode('utf-8', 'replace')
+                  ids = sorted(set(f[0] for f in funcs))
+                  if not ids:
+                      raise Exception('aucun id de fonction trouve dans le desassemblage')
+                  LI = None
+                  for k in range(len(pairs) - 1):
+                      (o1, s1), (o2, s2) = pairs[k], pairs[k + 1]
+                      if s1 < 8 or s2 < 8 or s1 % 8 or s2 % 8 or o1 + s1 > len(M) or o2 + s2 > len(M):
+                          continue
+                      n1, n2 = s1 // 8, s2 // 8
+                      if max(ids) >= n1:
+                          continue
+                      ok = True
+                      for j in range(n1):
+                          st, ct = struct.unpack('<II', M[o1 + 8 * j:o1 + 8 * j + 8])
+                          if st + ct > n2 or ct > 4096:
+                              ok = False
+                              break
+                      if ok:
+                          LI = (o1, n1, o2, n2)
+                          break
+                  if LI is None:
+                      raise Exception('table des usages introuvable (version de metadata differente ?)')
+                  o1, n1, o2, n2 = LI
+                  def lst(i):
+                      st, ct = struct.unpack('<II', M[o1 + 8 * i:o1 + 8 * i + 8])
+                      res = []
+                      for j in range(st, st + ct):
+                          d_, e_ = struct.unpack('<II', M[o2 + 8 * j:o2 + 8 * j + 8])
+                          res.append((d_, e_ >> 29, e_ & 0x1FFFFFFF))
+                      return res
+                  mo, ms = pairs[5]
+                  def meth(i):
+                      try:
+                          if 24 <= H[1] <= 27 and 0 <= i < ms // 32:
+                              return cstr(struct.unpack('<I', M[mo + 32 * i:mo + 32 * i + 4])[0])
+                      except Exception:
+                          pass
+                      return None
+                  KIND = {1: 'Classe', 2: 'Type', 3: 'Methode', 4: 'Champ', 5: 'Texte', 6: 'AppelMethode'}
+                  def desc(k, ix):
+                      if k == 5:
+                          return 'Texte %r' % lit(ix)
+                      if k == 3:
+                          return 'Methode %s' % (meth(ix) or '#%d' % ix)
+                      return '%s#%d' % (KIND.get(k, 'k%d' % k), ix)
+                  fd = {}
+                  for v_, S in funcs:
+                      fd.setdefault(v_, set()).update(S)
+                  votes = Counter()
+                  for v_, S in fd.items():
+                      for s_ in S:
+                          for (d_, k_, ix_) in lst(v_):
+                              votes[s_ - 8 * d_] += 1
+                  base, cnt = votes.most_common(1)[0] if votes else (None, 0)
+                  summary.append('table des emplacements : base 0x%X (%d concordances)' % (base or 0, cnt))
+                  slotdesc = {}
+                  if base is not None and cnt >= 3:
+                      for v_, S in fd.items():
+                          L = {d_: (k_, ix_) for (d_, k_, ix_) in lst(v_)}
+                          for s_ in S:
+                              if (s_ - base) % 8 == 0 and ((s_ - base) // 8) in L:
+                                  slotdesc[s_] = desc(*L[(s_ - base) // 8])
+                  for i_, s_ in lslot.items():
+                      if s_ in slotdesc:
+                          out[i_] += '   ; emplacement 0x%X = %s' % (s_, slotdesc[s_])
+                  for v_ in ids:
+                      items = ['%s' % desc(k_, ix_) for (d_, k_, ix_) in lst(v_)]
+                      summary.append('id %d : %s' % (v_, ' | '.join(items)))
+              except Exception as e_:
+                  summary.append('!!! lecture des textes impossible : %s' % e_)
+              out.extend(summary)
               open('disasm.txt', 'w').write('\n'.join(out) + '\n')
-              print('\n'.join(out[:60]))
+              print('\n'.join(out[:40]))
+              print('...')
+              print('\n'.join(summary[:120]))
           else:
               n = 0
               for line in open('patches.txt'):
@@ -259,6 +381,11 @@ jobs:
           0x43F7B0 0x15C SettingsPopup.AddDivider
           0x43F90C 0x38 SettingsButtonPayload.ctor
           0x440C0C 0x1680 SettingsPopup.lambdas_LoadAllButtons
+          0x4429FC 0x48 ~SettingsButton.fonction_appelee_par_OnClick
+          0x442A44 0x200 ~SettingsButton.suite_SetupButton
+          0x43C800 0x29B0 ~zone_avant_AddDivider_(Init_LoadAllButtons_AddButton)
+          0x43FD08 0xF04 ~zone_entre_InitButton_et_lambdas
+          0x44228C 0x5BC ~zone_apres_lambdas
           EOF
           cat > patches.txt <<'EOF'
           # Blitz : vitesse de course x2, activee/desactivee par le bouton Debug (voir le bloc 'interrupteur Blitz' dans tool.py). Game.Speed(time, speedInfo) renvoie min + t*(max-min), ou max une fois la montee finie.
