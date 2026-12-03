@@ -628,173 +628,102 @@ jobs:
           pip install UnityPy pillow
           echo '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' | base64 -d > icon.png
           cat > icon_patch.py <<'PYEOF'
-          import zipfile, os, re, sys
+          import zipfile, os, re, sys, struct
           import UnityPy
           from PIL import Image
           NAME = 'settings_facebook_icon'
           icon = Image.open('icon.png').convert('RGBA')
           z = zipfile.ZipFile('patched.ipa')
-          seen = []
-          def tex_of(p):
-              try:
-                  if p is None or getattr(p, 'path_id', 0) == 0:
-                      return None
-                  return p.read()
-              except Exception:
-                  return None
-          def put(tex, rect):
-              img = tex.image.convert('RGBA')
+          base = None
+          for n in z.namelist():
+              m = re.match(r'(Payload/[^/]+\.app/)Data/resources\.assets$', n)
+              if m:
+                  base = m.group(1)
+                  break
+          if not base:
+              sys.exit('ERREUR : Data/resources.assets introuvable dans l\'IPA')
+          os.makedirs('udata', exist_ok=True)
+          for fn in ('resources.assets', 'resources.assets.resS', 'resources.resource'):
+              if base + 'Data/' + fn in z.namelist():
+                  open('udata/' + fn, 'wb').write(z.read(base + 'Data/' + fn))
+          env = UnityPy.load('udata/resources.assets')
+          objs = {o.path_id: o for o in env.objects}
+          print('objets :', len(objs))
+          key = struct.pack('<I', len(NAME)) + NAME.encode()
+          pad = (-len(NAME)) % 4
+          hits = []
+          for o in objs.values():
+              if o.type.name != 'MonoBehaviour' or o.byte_size < 1000:
+                  continue
+              raw = o.get_raw_data()
+              k = raw.find(key)
+              if k < 0:
+                  continue
+              p = k + 4 + len(NAME) + pad
+              x, y, w, h = struct.unpack_from('<4i', raw, p)
+              if not (0 < w <= 1024 and 0 < h <= 1024 and 0 <= x < 8192 and 0 <= y < 8192):
+                  print('  atlas %d : entree illisible (%d %d %d %d)' % (o.path_id, x, y, w, h))
+                  continue
+              mat = None
+              for off in range(0, 200, 4):
+                  fid, pid = struct.unpack_from('<iq', raw, off)
+                  if fid == 0 and pid in objs and objs[pid].type.name == 'Material':
+                      mat = pid
+                      break
+              print('  atlas path_id=%d : sprite en x=%d y=%d %dx%d, materiau=%s' % (o.path_id, x, y, w, h, mat))
+              if mat is not None:
+                  hits.append((o.path_id, mat, x, y, w, h))
+          if not hits:
+              sys.exit('ERREUR : atlas NGUI avec %s introuvable. patched.ipa reste sans icone perso.' % NAME)
+          done = set()
+          for aid, mat, x, y, w, h in hits:
+              m = objs[mat].read()
+              te = m.m_SavedProperties.m_TexEnvs
+              items = list(te.items()) if hasattr(te, 'items') else list(te)
+              ptr = None
+              for kk, vv in items:
+                  if str(kk) == '_MainTex' and getattr(vv.m_Texture, 'path_id', 0):
+                      ptr = vv.m_Texture
+              if ptr is None:
+                  for kk, vv in items:
+                      if getattr(vv.m_Texture, 'path_id', 0):
+                          ptr = vv.m_Texture
+                          break
+              if ptr is None or ptr.file_id != 0 or ptr.path_id not in objs:
+                  print('  texture de l\'atlas %d hors de resources.assets (file_id=%s)' % (aid, getattr(ptr, 'file_id', None)))
+                  continue
+              tobj = objs[ptr.path_id]
+              t = tobj.read()
+              img = t.image.convert('RGBA')
               W, H = img.size
-              x, y, w, h = [int(round(v)) for v in rect]
-              top = H - y - h
-              if w < 4 or h < 4 or x < 0 or top < 0 or x + w > W or top + h > H:
-                  raise Exception('zone du sprite hors de la texture : %s sur %dx%d' % (rect, W, H))
+              print('  texture %s %dx%d format %s' % (t.m_Name, W, H, t.m_TextureFormat))
+              if x + w > W or y + h > H:
+                  print('  zone hors texture, ignore')
+                  continue
               s = min(w / icon.width, h / icon.height)
               nw, nh = max(1, int(icon.width * s)), max(1, int(icon.height * s))
               ic = icon.resize((nw, nh), Image.LANCZOS)
               patch = Image.new('RGBA', (w, h), (0, 0, 0, 0))
               patch.paste(ic, ((w - nw) // 2, (h - nh) // 2))
-              img.paste(patch, (x, top))
+              img.paste(patch, (x, y))
+              from UnityPy.enums import TextureFormat
               try:
-                  if hasattr(tex, 'set_image'):
-                      tex.set_image(img, mipmap_count=1)
-                  else:
-                      tex.image = img
-              except Exception as e1:
-                  print('  format non reecrivable (%s) -> la texture passe en RGBA32' % e1)
-                  from UnityPy.enums import TextureFormat
-                  if hasattr(tex, 'set_image'):
-                      tex.set_image(img, target_format=TextureFormat.RGBA32, mipmap_count=1)
-                  else:
-                      tex.m_TextureFormat = TextureFormat.RGBA32
-                      tex.image = img
-              tex.save()
-          def process(label, content):
-              env = UnityPy.load(content)
-              done = 0
-              for obj in env.objects:
-                  if obj.type.name != 'Sprite':
-                      continue
-                  try:
-                      sp = obj.read()
-                  except Exception:
-                      continue
-                  nm = getattr(sp, 'm_Name', '') or ''
-                  if 'facebook' in nm.lower() or 'settings' in nm.lower():
-                      seen.append(nm)
-                  if nm != NAME:
-                      continue
-                  rd = sp.m_RD
-                  tex = tex_of(getattr(rd, 'texture', None))
-                  rect = None
-                  raw = getattr(rd, 'settingsRaw', 0) or 0
-                  if tex is not None:
-                      tr = rd.textureRect
-                      rect = (tr.x, tr.y, tr.width, tr.height)
-                  else:
-                      at = tex_of(getattr(sp, 'm_SpriteAtlas', None))
-                      key = getattr(sp, 'm_RenderDataKey', None)
-                      if at is not None and key is not None:
-                          m = at.m_RenderDataMap
-                          for k, v in (m.items() if hasattr(m, 'items') else m):
-                              if str(k) == str(key):
-                                  tex = tex_of(getattr(v, 'texture', None))
-                                  tr = v.textureRect
-                                  rect = (tr.x, tr.y, tr.width, tr.height)
-                                  raw = getattr(v, 'settingsRaw', 0) or 0
-                  if tex is None or rect is None:
-                      print('  sprite %s trouve dans %s mais texture introuvable' % (NAME, label))
-                      continue
-                  if (raw >> 2) & 0xF:
-                      print('  sprite %s pivote dans l\'atlas : non gere' % NAME)
-                      continue
-                  print('  sprite %s dans %s, texture %s, zone %s' % (NAME, label, getattr(tex, 'm_Name', '?'), rect))
-                  put(tex, rect)
-                  done += 1
-              if not done:
-                  return None
-              f = env.file
-              try:
-                  return f.save(packer='original')
-              except Exception:
-                  return f.save()
-
-          def diag():
-              from collections import Counter
-              print('=== DIAGNOSTIC ===')
-              big = sorted([(i.file_size, i.filename) for i in z.infolist() if '.app/' in i.filename and not i.is_dir() and 'Frameworks/' not in i.filename], reverse=True)[:45]
-              for sz, fn in big:
-                  print(' %10d %s' % (sz, fn))
-              for it in z.infolist():
-                  n = it.filename
-                  if '.app/Data/' not in n or it.is_dir() or it.file_size < 2000:
-                      continue
-                  try:
-                      data = z.read(n)
-                  except Exception:
-                      continue
-                  if NAME.encode() not in data and not data.startswith(b'UnityFS'):
-                      continue
-                  print('--- fichier %s (%d octets), commence par %r' % (n, len(data), data[:8]))
-                  try:
-                      env = UnityPy.load(data)
-                  except Exception as e:
-                      print('  UnityPy ne l\'ouvre pas :', e)
-                      continue
-                  objs = list(env.objects)
-                  print('  types :', dict(Counter(o.type.name for o in objs).most_common(15)))
-                  names = []
-                  for o in objs:
-                      if o.type.name in ('Texture2D', 'SpriteAtlas', 'Sprite'):
-                          try:
-                              names.append('%s:%s' % (o.type.name, o.read().m_Name))
-                          except Exception:
-                              pass
-                  print('  textures/sprites (%d) :' % len(names), names[:60])
-                  b = NAME.encode()
-                  pos, hits = 0, 0
-                  while hits < 4:
-                      k = data.find(b, pos)
-                      if k < 0:
-                          break
-                      hits += 1
-                      pos = k + 1
-                      owner = None
-                      for o in objs:
-                          if o.byte_start <= k < o.byte_start + o.byte_size:
-                              owner = o
-                              break
-                      print('  occurrence a %d : objet %s' % (k, ('%s path_id=%d taille=%d' % (owner.type.name, owner.path_id, owner.byte_size)) if owner else 'inconnu'))
-                      seg = data[max(0, k - 160):k + 160]
-                      print('   ', ''.join(chr(c) if 32 <= c < 127 else '.' for c in seg))
-          changed = {}
-          for it in z.infolist():
-              n = it.filename
-              base = os.path.basename(n)
-              if '.app/' not in n or it.is_dir() or it.file_size < 2000:
-                  continue
-              if not (base.endswith(('.unity3d', '.bundle', '.assets')) or re.match(r'(sharedassets|level|globalgamemanagers|resources)', base)):
-                  continue
-              data = z.read(n)
-              if not data.startswith(b'UnityFS') and NAME.encode() not in data:
-                  continue
-              print('lecture de', n, len(data), 'octets')
-              try:
-                  out = process(n, data)
-              except Exception as e:
-                  print('  erreur :', e)
-                  continue
-              if out:
-                  changed[n] = bytes(out)
-          if not changed:
-              print('Sprites proches vus :', sorted(set(seen))[:40])
-              diag()
-              sys.exit('ERREUR : sprite %s introuvable ou non modifiable. patched.ipa reste sans icone perso.' % NAME)
+                  t.set_image(img, target_format=TextureFormat.RGBA32, mipmap_count=1)
+              except TypeError:
+                  t.m_TextureFormat = TextureFormat.RGBA32
+                  t.image = img
+              t.save()
+              done.add(ptr.path_id)
+              print('  icone collee dans', t.m_Name)
+          if not done:
+              sys.exit('ERREUR : aucune texture modifiee. patched.ipa reste sans icone perso.')
+          out = env.file.save()
+          print('resources.assets reecrit :', len(out), 'octets')
           with zipfile.ZipFile('patched_icon.ipa', 'w') as zo:
               for it in z.infolist():
-                  zo.writestr(it, changed.get(it.filename) or z.read(it), compress_type=zipfile.ZIP_DEFLATED)
+                  zo.writestr(it, bytes(out) if it.filename == base + 'Data/resources.assets' else z.read(it), compress_type=zipfile.ZIP_DEFLATED)
           os.replace('patched_icon.ipa', 'patched.ipa')
-          print('icone perso installee dans', list(changed))
+          print('icone perso installee')
           PYEOF
           python3 icon_patch.py
       - uses: actions/upload-artifact@v5
