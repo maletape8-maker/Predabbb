@@ -718,6 +718,55 @@ jobs:
                   return f.save(packer='original')
               except Exception:
                   return f.save()
+
+          def diag():
+              from collections import Counter
+              print('=== DIAGNOSTIC ===')
+              big = sorted([(i.file_size, i.filename) for i in z.infolist() if '.app/' in i.filename and not i.is_dir() and 'Frameworks/' not in i.filename], reverse=True)[:45]
+              for sz, fn in big:
+                  print(' %10d %s' % (sz, fn))
+              for it in z.infolist():
+                  n = it.filename
+                  if '.app/Data/' not in n or it.is_dir() or it.file_size < 2000:
+                      continue
+                  try:
+                      data = z.read(n)
+                  except Exception:
+                      continue
+                  if NAME.encode() not in data and not data.startswith(b'UnityFS'):
+                      continue
+                  print('--- fichier %s (%d octets), commence par %r' % (n, len(data), data[:8]))
+                  try:
+                      env = UnityPy.load(data)
+                  except Exception as e:
+                      print('  UnityPy ne l\'ouvre pas :', e)
+                      continue
+                  objs = list(env.objects)
+                  print('  types :', dict(Counter(o.type.name for o in objs).most_common(15)))
+                  names = []
+                  for o in objs:
+                      if o.type.name in ('Texture2D', 'SpriteAtlas', 'Sprite'):
+                          try:
+                              names.append('%s:%s' % (o.type.name, o.read().m_Name))
+                          except Exception:
+                              pass
+                  print('  textures/sprites (%d) :' % len(names), names[:60])
+                  b = NAME.encode()
+                  pos, hits = 0, 0
+                  while hits < 4:
+                      k = data.find(b, pos)
+                      if k < 0:
+                          break
+                      hits += 1
+                      pos = k + 1
+                      owner = None
+                      for o in objs:
+                          if o.byte_start <= k < o.byte_start + o.byte_size:
+                              owner = o
+                              break
+                      print('  occurrence a %d : objet %s' % (k, ('%s path_id=%d taille=%d' % (owner.type.name, owner.path_id, owner.byte_size)) if owner else 'inconnu'))
+                      seg = data[max(0, k - 160):k + 160]
+                      print('   ', ''.join(chr(c) if 32 <= c < 127 else '.' for c in seg))
           changed = {}
           for it in z.infolist():
               n = it.filename
@@ -739,6 +788,7 @@ jobs:
                   changed[n] = bytes(out)
           if not changed:
               print('Sprites proches vus :', sorted(set(seen))[:40])
+              diag()
               sys.exit('ERREUR : sprite %s introuvable ou non modifiable. patched.ipa reste sans icone perso.' % NAME)
           with zipfile.ZipFile('patched_icon.ipa', 'w') as zo:
               for it in z.infolist():
