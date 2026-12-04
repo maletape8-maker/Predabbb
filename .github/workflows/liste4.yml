@@ -1,4 +1,4 @@
-name: Patch IPA (6 boutons Settings + blitz x2 + clavier + 12 mots)
+name: Patch IPA (Blitz x2 + 5 lignes Settings + clavier + 12 mots)
 on:
   workflow_dispatch:
     inputs:
@@ -9,6 +9,15 @@ on:
           - disasm
           - patch
         default: patch
+      lignes:
+        description: "Nombre de lignes en plus a creer (0 a 5). Si le jeu plante a l'ouverture des Settings, essaie 0."
+        type: choice
+        options:
+          - "5"
+          - "3"
+          - "1"
+          - "0"
+        default: "5"
       ipa_url:
         description: "Lien direct de l'IPA (laisser vide si tu utilises release_tag)"
         required: false
@@ -326,7 +335,7 @@ jobs:
                   0xB4000000 | (5 << 5) | 16,                           # cbz x16 -> fin
                   0xF9400000 | ((0xB8 // 8) << 10) | (16 << 5) | 16,    # ldr x16,[x16,#0xb8]   (champs statiques)
                   0x39400000 | (FLAG << 10) | (16 << 5) | 16,           # ldrb w16,[x16,#FLAG]
-                  0x36000000 | (0 << 19) | (2 << 5) | 16,                  # tbz w16,#0 -> fin
+                  0x34000000 | (2 << 5) | 16,                           # cbz w16 -> fin
                   0x1E202800,                                           # fadd s0,s0,s0  (x2)
                   b_(C1 + 28, SPEED_END),
               ]
@@ -366,7 +375,7 @@ jobs:
               put(CTOR, [b_(CTOR, C2)], [orig])
               n += 3
               print('interrupteur Blitz : OK (Speed 0x2E2FDC -> 0x%X, Click -> 0x%X)' % (C1, C2))
-              # ---- 4) VRAIE nouvelle ligne "Blitz x2" dans le panneau Settings (code a nous dans le vide en fin de __TEXT) ----
+              # ---- 4) Lignes dans le panneau Settings : Blitz x2 (remplace la ligne Pays) + jusqu'a 5 lignes en plus (code a nous dans le vide du binaire) ----
               tp = None
               p2 = off0 + 32
               for _ in range(ncmds):
@@ -387,31 +396,11 @@ jobs:
                   if fo_ and (min_off == 0 or fo_ < min_off):
                       min_off = fo_
               sizeofcmds = struct.unpack('<I', data[off0 + 20:off0 + 24])[0]
-              NEED = 0x400
-              AR = None
-              room = 0
-              # choix 1 : espace vide entre les load commands et le debut du code (en haut de __TEXT, plusieurs Ko en general)
-              gap = min_off - (32 + sizeofcmds)
-              print('espace libre apres les load commands : %d octets' % gap)
-              if ts[3] == 0 and min_off and gap >= NEED + 0x100:
-                  c = (min_off - NEED) & ~15
-                  zc = foff(c)
-                  if not any(data[zc:zc + NEED]):
-                      AR, room = c, NEED
-                      print('zone choisie : apres les load commands, a 0x%X' % AR)
-              # choix 2 : vide en fin de __TEXT
-              if AR is None:
-                  AV = (sec_end + 15) & ~15
-                  r2 = ts[1] + ts[4] - AV
-                  print('vide en fin de __TEXT : %d octets' % r2)
-                  if r2 >= NEED:
-                      c = AV - tb
-                      zc = foff(c)
-                      if not any(data[zc:zc + NEED]):
-                          AR, room = c, r2
-                          print('zone choisie : fin de __TEXT, a 0x%X' % AR)
-              if AR is None:
-                  sys.exit('ERREUR : aucune zone libre assez grande (%d octets apres les load commands, fin de __TEXT trop petite). Rien n\'est modifie.' % gap)
+              try:
+                  REQ = int(os.environ.get('LIGNES', '5'))
+              except Exception:
+                  REQ = 5
+              REQ = max(0, min(5, REQ))
               def A_ldr(rt, rn, imm):
                   return 0xF9400000 | ((imm // 8) << 10) | (rn << 5) | rt
               def A_str(rt, rn, imm):
@@ -422,6 +411,16 @@ jobs:
                   return 0xAA0003E0 | (rn << 16) | rd
               def A_movz(rd, imm):
                   return 0xD2800000 | (imm << 5) | rd
+              def A_movzw(rd, imm):
+                  return 0x52800000 | (imm << 5) | rd
+              def A_ldrb(rt, rn, imm):
+                  return 0x39400000 | (imm << 10) | (rn << 5) | rt
+              def A_strb(rt, rn, imm):
+                  return 0x39000000 | (imm << 10) | (rn << 5) | rt
+              def A_strh(rt, rn, imm):
+                  return 0x79000000 | ((imm // 2) << 10) | (rn << 5) | rt
+              def A_strw(rt, rn, imm):
+                  return 0xB9000000 | ((imm // 4) << 10) | (rn << 5) | rt
               def A_stp_pre(rt, rt2, imm):
                   return 0xA9800000 | (((imm // 8) & 0x7F) << 15) | (rt2 << 10) | (31 << 5) | rt
               def A_stp(rt, rt2, imm):
@@ -430,13 +429,17 @@ jobs:
                   return 0xA9400000 | (((imm // 8) & 0x7F) << 15) | (rt2 << 10) | (31 << 5) | rt
               def A_ldp_post(rt, rt2, imm):
                   return 0xA8C00000 | (((imm // 8) & 0x7F) << 15) | (rt2 << 10) | (31 << 5) | rt
-              # controle des encodeurs contre des mots reels du desassemblage (si un seul est faux, rien n'est modifie)
+              # controle des encodeurs contre des mots connus (si un seul est faux, rien n'est modifie)
               for got, want, nm in ((A_ldr(21, 19, 0x18), 0xF9400E75, 'ldr'), (A_stp_pre(29, 30, -0x20), 0xA9BE7BFD, 'stp pre'),
                                     (A_ldp_post(29, 30, 0x20), 0xA8C27BFD, 'ldp post'), (A_add(29, 31, 0), 0x910003FD, 'add'),
                                     (A_str(19, 31, 0x10), 0xF9000BF3, 'str'), (A_stp(20, 21, 0x10), 0xA90157F4, 'stp'),
-                                    (A_mov(1, 0), 0xAA0003E1, 'mov'), (A_movz(0, 0), 0xD2800000, 'movz')):
+                                    (A_mov(1, 0), 0xAA0003E1, 'mov'), (A_movz(0, 0), 0xD2800000, 'movz'),
+                                    (A_movzw(3, 0xA5), 0x528014A3, 'movz w'), (A_strh(3, 0, 0x14), 0x79002803, 'strh'),
+                                    (A_strw(3, 0, 0x10), 0xB9001003, 'str w'), (A_ldrb(17, 16, 0x30), 0x3940C211, 'ldrb')):
                   if got != want:
                       sys.exit('ERREUR : encodeur %s faux (%08X au lieu de %08X). Rien n\'est modifie.' % (nm, got, want))
+              RET = 0xD65F03C0
+              NOP = 0xD503201F
               class Asm:
                   def __init__(s, base):
                       s.base = base
@@ -447,6 +450,8 @@ jobs:
                       s.w.append(x)
                   def bl(s, dst):
                       s.w.append(b_(s.pc(), dst, True))
+                  def b(s, dst):
+                      s.w.append(b_(s.pc(), dst))
                   def ldr_slot(s, rt, tmp, slot):      # rt = *(slot)  (adrp + ldr)
                       s.w.append(adrp(tmp, s.pc(), slot))
                       s.w.append(A_ldr(rt, tmp, slot & 0xFFF))
@@ -458,115 +463,321 @@ jobs:
                       s.w.append(adrp(rd, s.pc(), target))
                       s.w.append(A_add(rd, rd, target & 0xFFF))
               ON_SLOT, OFF_SLOT = 0x2E38C78, 0x2E38C70      # textes SETTINGS_POPUP_ON / SETTINGS_POPUP_OFF
-              NAME_SLOT, ICON_SLOT = 0x2E3C360, 0x2E3C350   # 'topRunChallengersButton' / 'settings_facebook_icon' (remplace par ton icone)
-              SITES = [0x43E080, 0x43DBFC, 0x43DE1C, 0x43E2E4, 0x43EB90, 0x43EDB0]   # 6 lignes construites pareil (appel InitButton). Rang 0 = Blitz (bit 0), 1..5 = bits 1..5 de l'octet FLAG
-              N = len(SITES)
-              CLICK_BASE = AR                      # N petites fonctions de clic (0x20 chacune)
-              STATE_STUBS = AR + 0x20 * N          # N stubs de 8 octets : movz w17,#i ; b STATE_COMMON
-              HOOK_STUBS = STATE_STUBS + 8 * N     # N stubs de 8 octets : movz w16,#i ; b HOOK_COMMON
-              STATE_COMMON = HOOK_STUBS + 8 * N
-              HOOK_COMMON = STATE_COMMON + 0x70
-              def A_mask_eor(i):                   # eor w17,w17,#(1<<i)
-                  return 0x52000000 | (((32 - i) % 32) << 16) | (17 << 5) | 17
-              def movz_w(rd, imm):
-                  return 0x52800000 | (imm << 5) | rd
-              if A_mask_eor(0) != 0x52000231:
-                  sys.exit('ERREUR : encodeur eor faux')
-              words = {}
-              for i in range(N):
-                  a = Asm(CLICK_BASE + 0x20 * i)
+              ICON_SLOT = 0x2E3C350                         # 'settings_facebook_icon' (remplace par ton icone)
+              FOFF = 0x2C                                   # octet d'interrupteur range dans la chaine tampon (apres les caracteres du titre)
+              # chaque ligne a sa chaine tampon : un nom de bouton du jeu (litteral) dont on reecrit les caracteres avec notre titre
+              BLITZ = ('Blitz', 0x2E3C318)                                    # tampon : 'countryButton'
+              ROWS = [('Training', 0x2E3C328),                                # 'languageSelectionButton'
+                      ('Theme Map', 0x2E3C338),                               # 'onlineSaveButton'
+                      ('No Coin See', 0x2E3C358),                             # 'facebookLoginButton'
+                      ('Auto Boost', 0x2E3C348),                              # 'fbLogOutButton'
+                      ('Option 6', 0x2E3C360)]                                # 'topRunChallengersButton'
+              def make_pieces(addr, n):
+                  P = {}
+                  # (a) clic Blitz : inverse l'interrupteur x2 (octet Globals, lu par la vitesse)
+                  a = Asm(addr['CLICK0'])
                   a.flag_ptr()
-                  a.e(0x39400000 | (FLAG << 10) | (16 << 5) | 17)       # ldrb w17,[x16,#FLAG]
-                  a.e(A_mask_eor(i))
-                  a.e(0x39000000 | (FLAG << 10) | (16 << 5) | 17)       # strb w17,[x16,#FLAG]
-                  a.e(0xD65F03C0)
-                  assert len(a.w) <= 8
-                  words[CLICK_BASE + 0x20 * i] = a.w + [0xD503201F] * (8 - len(a.w))
-              a = Asm(STATE_COMMON)
-              a.e(A_stp_pre(29, 30, -0x20))
-              a.e(A_add(29, 31, 0))
-              a.e(A_str(19, 31, 0x10))
-              a.e(A_mov(19, 1))
-              a.flag_ptr()
-              a.e(0x39400000 | (FLAG << 10) | (16 << 5) | 8)            # ldrb w8,[x16,#FLAG]
-              a.e(0x1AC02400 | (17 << 16) | (8 << 5) | 8)               # lsr w8,w8,w17
-              a.e(0x12000108)                                           # and w8,w8,#1
-              a.e(adrp(9, a.pc(), ON_SLOT))
-              a.e(A_add(10, 9, ON_SLOT & 0xFFF))
-              a.e(A_add(11, 9, OFF_SLOT & 0xFFF))
-              a.e(0x7100001F | (8 << 5))                                # cmp w8,#0
-              a.e(0x9A800000 | (11 << 16) | (1 << 12) | (10 << 5) | 10) # csel x10,x10,x11,ne
-              a.e(A_ldr(1, 10, 0))
-              a.e(A_movz(0, 0))
-              a.e(A_movz(2, 0))
-              a.bl(0x1F63E4)
-              a.e(A_mov(1, 0))
-              a.e(A_mov(0, 19))
-              a.e(A_movz(2, 0))
-              a.bl(0x4F34DC)
-              a.e(A_ldr(19, 31, 0x10))
-              a.e(A_ldp_post(29, 30, 0x20))
-              a.e(0xD65F03C0)
-              if STATE_COMMON + 4 * len(a.w) > HOOK_COMMON:
-                  sys.exit('ERREUR : STATE_COMMON trop long')
-              words[STATE_COMMON] = a.w + [0xD503201F] * ((HOOK_COMMON - STATE_COMMON) // 4 - len(a.w))
-              words[STATE_STUBS] = []
-              words[HOOK_STUBS] = []
-              for i in range(N):
-                  words[STATE_STUBS] += [movz_w(17, i), b_(STATE_STUBS + 8 * i + 4, STATE_COMMON)]
-                  words[HOOK_STUBS] += [movz_w(16, i), b_(HOOK_STUBS + 8 * i + 4, HOOK_COMMON)]
-              a = Asm(HOOK_COMMON)
-              a.e(A_stp_pre(29, 30, -0x40))
-              a.e(A_add(29, 31, 0))
-              a.e(A_stp(22, 23, 0x10))
-              a.e(A_str(24, 31, 0x20))
-              a.e(0x2A0003E0 | (16 << 16) | 24)                         # mov w24,w16 (numero de ligne)
-              a.ldr_slot(8, 8, ICON_SLOT)
-              a.e(A_str(8, 21, 0x38))                                   # icone
-              a.ldr_slot(22, 8, 0x2E1B640)
-              a.ldr_slot(0, 8, 0x2E06028)
-              a.bl(0x19BE420)
-              a.e(A_mov(23, 0))
-              a.e(A_movz(1, 0))
-              a.e(A_mov(2, 22))
-              a.e(A_movz(3, 0))
-              a.bl(0xA7A58C)
-              a.addr_of(9, CLICK_BASE)
-              a.e(0x8B000000 | (24 << 16) | (5 << 10) | (9 << 5) | 9)   # add x9,x9,x24,lsl#5
-              a.e(A_str(9, 23, 0x10))
-              a.e(A_str(23, 21, 0x28))
-              a.ldr_slot(22, 8, 0x2E1B658)
-              a.ldr_slot(0, 8, 0x2E0A168)
-              a.bl(0x19BE420)
-              a.e(A_mov(23, 0))
-              a.ldr_slot(3, 8, 0x2E1B578)
-              a.e(A_movz(1, 0))
-              a.e(A_mov(2, 22))
-              a.bl(0x683F90)
-              a.addr_of(9, STATE_STUBS)
-              a.e(0x8B000000 | (24 << 16) | (3 << 10) | (9 << 5) | 9)   # add x9,x9,x24,lsl#3
-              a.e(A_str(9, 23, 0x10))
-              a.e(A_str(23, 21, 0x18))
-              a.e(A_mov(0, 20))
-              a.e(A_mov(1, 21))
-              a.bl(0x43FA40)                                            # InitButton(ligne modifiee)
-              a.e(A_ldr(24, 31, 0x20))
-              a.e(A_ldp(22, 23, 0x10))
-              a.e(A_ldp_post(29, 30, 0x40))
-              a.e(0xD65F03C0)
-              words[HOOK_COMMON] = a.w
-              total = (HOOK_COMMON - AR) + 4 * len(a.w)
-              print('code des %d lignes : %d octets' % (N, total))
-              if total > room or total > NEED:
-                  sys.exit('ERREUR : code trop grand pour la zone libre (%d > %d)' % (total, min(room, NEED)))
-              for i, site in enumerate(SITES):
-                  put(site, [b_(site, HOOK_STUBS + 8 * i, True)], [b_(site, 0x43FA40, True)])
-              for addr, ws in words.items():
-                  o = foff(addr)
-                  for k, w in enumerate(ws):
-                      data[o + 4 * k:o + 4 * k + 4] = struct.pack('<I', w)
-              n += N
-              print('%d lignes modifiees (Blitz + 5 boutons) : OK' % N)
+                  a.e(A_ldrb(17, 16, FLAG))
+                  a.e(0x52000231)                                       # eor w17,w17,#1
+                  a.e(A_strb(17, 16, FLAG))
+                  a.e(RET)
+                  P['CLICK0'] = a.w
+                  # (b) texte d'etat Blitz : ON / OFF selon l'interrupteur (x1 = le label)
+                  a = Asm(addr['STATE0'])
+                  a.e(A_stp_pre(29, 30, -0x20))
+                  a.e(A_add(29, 31, 0))
+                  a.e(A_str(19, 31, 0x10))
+                  a.e(A_mov(19, 1))
+                  a.flag_ptr()
+                  a.e(A_ldrb(8, 16, FLAG))
+                  a.e(adrp(9, a.pc(), ON_SLOT))
+                  a.e(A_add(10, 9, ON_SLOT & 0xFFF))
+                  a.e(A_add(11, 9, OFF_SLOT & 0xFFF))
+                  a.e(0x7100001F | (8 << 5))                            # cmp w8,#0
+                  a.e(0x9A800000 | (11 << 16) | (1 << 12) | (10 << 5) | 10)   # csel x10,x10,x11,ne
+                  a.e(A_ldr(1, 10, 0))
+                  a.e(A_movz(0, 0))
+                  a.e(A_movz(2, 0))
+                  a.bl(0x1F63E4)                                        # texte = Localize(cle)
+                  a.e(A_mov(1, 0))
+                  a.e(A_mov(0, 19))
+                  a.e(A_movz(2, 0))
+                  a.bl(0x4F34DC)                                        # label.text = texte
+                  a.e(A_ldr(19, 31, 0x10))
+                  a.e(A_ldp_post(29, 30, 0x20))
+                  a.e(RET)
+                  P['STATE0'] = a.w
+                  a = Asm(addr['TCOM'])                                 # x1 = label, x2 = chaine
+                  a.e(A_mov(0, 1))
+                  a.e(A_mov(1, 2))
+                  a.e(A_movz(2, 0))
+                  a.b(0x4F34DC)
+                  P['TCOM'] = a.w
+                  # titre Blitz : label.text = notre chaine (x1 = label)
+                  a = Asm(addr['TITLE0'])
+                  a.ldr_slot(2, 8, BLITZ[1])
+                  a.b(addr['TCOM'])
+                  P['TITLE0'] = a.w
+                  # titres : ecrit les caracteres dans les chaines tampon (et initialise l'interrupteur a 0 la 1re fois)
+                  a = Asm(addr['MUTATE'])
+                  for ttl, slot in [BLITZ] + ROWS[:n]:
+                      a.ldr_slot(0, 8, slot)                            # x0 = objet chaine
+                      a.e(A_ldrb(3, 0, FOFF + 1))
+                      a.e(0x7100001F | (0xA5 << 10) | (3 << 5))         # cmp w3,#0xA5
+                      a.e(0x54000000 | (4 << 5))                        # b.eq +4 instructions
+                      a.e(A_movzw(3, 0xA5))
+                      a.e(A_strb(3, 0, FOFF + 1))
+                      a.e(A_strb(31, 0, FOFF))
+                      a.e(A_movzw(3, len(ttl)))
+                      a.e(A_strw(3, 0, 0x10))                           # longueur
+                      for k, ch in enumerate(ttl):
+                          a.e(A_movzw(3, ord(ch)))
+                          a.e(A_strh(3, 0, 0x14 + 2 * k))
+                  a.e(RET)
+                  P['MUTATE'] = a.w
+                  # (c) crochet sur l'appel InitButton de la ligne "Pays" : Blitz remplace cette ligne
+                  a = Asm(addr['HOOK1'])
+                  a.e(A_stp_pre(29, 30, -0x30))
+                  a.e(A_add(29, 31, 0))
+                  a.e(A_stp(22, 23, 0x10))
+                  a.bl(addr['MUTATE'])
+                  a.ldr_slot(8, 8, ICON_SLOT)
+                  a.e(A_str(8, 21, 0x38))                               # icone (nom de sprite)
+                  # clic
+                  a.ldr_slot(22, 8, 0x2E1B640)
+                  a.ldr_slot(0, 8, 0x2E06028)
+                  a.bl(0x19BE420)
+                  a.e(A_mov(23, 0))
+                  a.e(A_movz(1, 0))
+                  a.e(A_mov(2, 22))
+                  a.e(A_movz(3, 0))
+                  a.bl(0xA7A58C)
+                  a.addr_of(9, addr['CLICK0'])
+                  a.e(A_str(9, 23, 0x10))
+                  a.e(A_str(23, 21, 0x28))
+                  # texte d'etat
+                  a.ldr_slot(22, 8, 0x2E1B658)
+                  a.ldr_slot(0, 8, 0x2E0A168)
+                  a.bl(0x19BE420)
+                  a.e(A_mov(23, 0))
+                  a.ldr_slot(3, 8, 0x2E1B578)
+                  a.e(A_movz(1, 0))
+                  a.e(A_mov(2, 22))
+                  a.bl(0x683F90)
+                  a.addr_of(9, addr['STATE0'])
+                  a.e(A_str(9, 23, 0x10))
+                  a.e(A_str(23, 21, 0x18))
+                  # titre
+                  a.ldr_slot(22, 8, 0x2E1B650)
+                  a.ldr_slot(0, 8, 0x2E0A168)
+                  a.bl(0x19BE420)
+                  a.e(A_mov(23, 0))
+                  a.ldr_slot(3, 8, 0x2E1B578)
+                  a.e(A_movz(1, 0))
+                  a.e(A_mov(2, 22))
+                  a.bl(0x683F90)
+                  a.addr_of(9, addr['TITLE0'])
+                  a.e(A_str(9, 23, 0x10))
+                  a.e(A_str(23, 21, 0x10))
+                  a.e(A_mov(0, 20))
+                  a.e(A_mov(1, 21))
+                  a.bl(0x43FA40)                                        # InitButton(ligne Pays modifiee)
+                  a.e(A_ldp(22, 23, 0x10))
+                  a.e(A_ldp_post(29, 30, 0x30))
+                  a.e(RET)
+                  P['HOOK1'] = a.w
+                  if n == 0:
+                      return P
+                  # fonctions communes des lignes en plus
+                  a = Asm(addr['CCOM'])                                 # x16 = chaine tampon
+                  a.e(A_ldrb(17, 16, FOFF))
+                  a.e(0x52000231)
+                  a.e(A_strb(17, 16, FOFF))
+                  a.e(RET)
+                  P['CCOM'] = a.w
+                  a = Asm(addr['SCOM'])                                 # x1 = label, w2 = interrupteur
+                  a.e(A_stp_pre(29, 30, -0x20))
+                  a.e(A_add(29, 31, 0))
+                  a.e(A_str(19, 31, 0x10))
+                  a.e(A_mov(19, 1))
+                  a.e(adrp(9, a.pc(), ON_SLOT))
+                  a.e(A_add(10, 9, ON_SLOT & 0xFFF))
+                  a.e(A_add(11, 9, OFF_SLOT & 0xFFF))
+                  a.e(0x7100001F | (2 << 5))                            # cmp w2,#0
+                  a.e(0x9A800000 | (11 << 16) | (1 << 12) | (10 << 5) | 10)   # csel x10,x10,x11,ne
+                  a.e(A_ldr(1, 10, 0))
+                  a.e(A_movz(0, 0))
+                  a.e(A_movz(2, 0))
+                  a.bl(0x1F63E4)
+                  a.e(A_mov(1, 0))
+                  a.e(A_mov(0, 19))
+                  a.e(A_movz(2, 0))
+                  a.bl(0x4F34DC)
+                  a.e(A_ldr(19, 31, 0x10))
+                  a.e(A_ldp_post(29, 30, 0x20))
+                  a.e(RET)
+                  P['SCOM'] = a.w
+                  # petites fonctions propres a chaque ligne
+                  for i in range(n):
+                      slot = ROWS[i][1]
+                      a = Asm(addr['C%d' % i])
+                      a.ldr_slot(16, 16, slot)
+                      a.b(addr['CCOM'])
+                      P['C%d' % i] = a.w
+                      a = Asm(addr['S%d' % i])
+                      a.ldr_slot(8, 8, slot)
+                      a.e(A_ldrb(2, 8, FOFF))
+                      a.b(addr['SCOM'])
+                      P['S%d' % i] = a.w
+                      a = Asm(addr['T%d' % i])
+                      a.ldr_slot(2, 8, slot)
+                      a.b(addr['TCOM'])
+                      P['T%d' % i] = a.w
+                  # fabrique une ligne copie de la ligne Top Run (x0 = clic, x1 = etat, x2 = titre)
+                  a = Asm(addr['MKROW'])
+                  a.e(A_stp_pre(29, 30, -0x50))
+                  a.e(A_add(29, 31, 0))
+                  a.e(A_stp(20, 21, 0x10))
+                  a.e(A_stp(22, 23, 0x20))
+                  a.e(A_stp(0, 1, 0x30))
+                  a.e(A_str(2, 31, 0x40))
+                  a.e(A_ldr(20, 19, 0x98))                              # parent
+                  a.e(A_ldr(21, 19, 0x68))                              # modele
+                  a.e(A_mov(0, 21))
+                  a.e(A_movz(1, 0))
+                  a.bl(0xAF50FC)
+                  a.e(A_mov(2, 0))
+                  a.e(A_ldr(3, 26, 0))                                  # MethodInfo d'Instantiate
+                  a.e(A_movz(0, 0))
+                  a.e(A_mov(1, 20))
+                  a.bl(0xEA8CC0)                                        # nouvelle ligne = Instantiate
+                  a.e(A_mov(20, 0))
+                  a.e(A_ldr(0, 27, 0))
+                  a.bl(0x19BE420)                                       # new SettingsButtonPayload
+                  a.e(A_mov(21, 0))
+                  a.bl(0x43F90C)                                        # ctor
+                  a.ldr_slot(8, 8, ICON_SLOT)
+                  a.e(A_str(8, 21, 0x38))
+                  # clic
+                  a.ldr_slot(22, 8, 0x2E1B640)
+                  a.e(A_ldr(0, 28, 0))
+                  a.bl(0x19BE420)
+                  a.e(A_mov(23, 0))
+                  a.e(A_movz(1, 0))
+                  a.e(A_mov(2, 22))
+                  a.e(A_movz(3, 0))
+                  a.bl(0xA7A58C)
+                  a.e(A_ldr(9, 31, 0x30))
+                  a.e(A_str(9, 23, 0x10))
+                  a.e(A_str(23, 21, 0x28))
+                  # titre
+                  a.ldr_slot(22, 8, 0x2E1B650)
+                  a.ldr_slot(0, 8, 0x2E0A168)
+                  a.bl(0x19BE420)
+                  a.e(A_mov(23, 0))
+                  a.ldr_slot(3, 8, 0x2E1B578)
+                  a.e(A_movz(1, 0))
+                  a.e(A_mov(2, 22))
+                  a.bl(0x683F90)
+                  a.e(A_ldr(9, 31, 0x40))
+                  a.e(A_str(9, 23, 0x10))
+                  a.e(A_str(23, 21, 0x10))
+                  # texte d'etat
+                  a.ldr_slot(22, 8, 0x2E1B658)
+                  a.ldr_slot(0, 8, 0x2E0A168)
+                  a.bl(0x19BE420)
+                  a.e(A_mov(23, 0))
+                  a.ldr_slot(3, 8, 0x2E1B578)
+                  a.e(A_movz(1, 0))
+                  a.e(A_mov(2, 22))
+                  a.bl(0x683F90)
+                  a.e(A_ldr(9, 31, 0x38))
+                  a.e(A_str(9, 23, 0x10))
+                  a.e(A_str(23, 21, 0x18))
+                  # delegate d'icone de la ligne Top Run (deja cree)
+                  a.e(A_ldr(8, 24, 0))
+                  a.e(A_ldr(8, 8, 0xB8))
+                  a.e(A_ldr(9, 8, 0xD0))
+                  a.e(A_str(9, 21, 0x30))
+                  a.e(A_mov(0, 20))
+                  a.e(A_mov(1, 21))
+                  a.bl(0x43FA40)                                        # InitButton(nouvelle ligne)
+                  a.e(A_ldp(22, 23, 0x20))
+                  a.e(A_ldp(20, 21, 0x10))
+                  a.e(A_ldp_post(29, 30, 0x50))
+                  a.e(RET)
+                  P['MKROW'] = a.w
+                  # crochet sur l'appel InitButton de la ligne Top Run : appel d'origine, puis nos lignes
+                  a = Asm(addr['HOOK2'])
+                  a.e(A_stp_pre(29, 30, -0x20))
+                  a.e(A_add(29, 31, 0))
+                  a.bl(0x43FA40)
+                  for i in range(n):
+                      a.addr_of(0, addr['C%d' % i])
+                      a.addr_of(1, addr['S%d' % i])
+                      a.addr_of(2, addr['T%d' % i])
+                      a.bl(addr['MKROW'])
+                  a.e(A_ldp_post(29, 30, 0x20))
+                  a.e(RET)
+                  P['HOOK2'] = a.w
+                  return P
+              def names_for(n):
+                  nm = ['CLICK0', 'STATE0', 'TCOM', 'TITLE0', 'MUTATE', 'HOOK1']
+                  if n:
+                      nm += ['CCOM', 'SCOM', 'MKROW', 'HOOK2']
+                      for i in range(n):
+                          nm += ['C%d' % i, 'S%d' % i, 'T%d' % i]
+                  return nm
+              def layout(base, n):
+                  names = names_for(n)
+                  addr = {k: base for k in names}
+                  P = make_pieces(addr, n)
+                  cur = base
+                  for k in names:
+                      addr[k] = cur
+                      cur += 4 * len(P[k])
+                  P2 = make_pieces(addr, n)
+                  for k in names:
+                      if len(P2[k]) != len(P[k]):
+                          sys.exit('ERREUR interne : taille de %s instable' % k)
+                  return addr, P2, cur - base
+              # choix de la zone libre : on prend le plus de lignes possible
+              AV = (sec_end + 15) & ~15
+              tail_room = ts[1] + ts[4] - AV
+              gap = min_off - (32 + sizeofcmds)
+              print('espace libre apres les load commands : %d octets ; fin de __TEXT : %d octets' % (gap, tail_room))
+              AR = None
+              for nrows in range(REQ, -1, -1):
+                  _, _, tot = layout(0x1000, nrows)
+                  tot = (tot + 15) & ~15
+                  if ts[3] == 0 and min_off and gap >= tot + 0x100:
+                      c = (min_off - tot) & ~15
+                      if not any(data[foff(c):foff(c) + tot]):
+                          AR = c
+                          print('zone choisie : apres les load commands, a 0x%X (%d octets) pour %d lignes en plus' % (AR, tot, nrows))
+                          break
+                  if tail_room >= tot:
+                      c = AV - tb
+                      if not any(data[foff(c):foff(c) + tot]):
+                          AR = c
+                          print('zone choisie : fin de __TEXT, a 0x%X (%d octets) pour %d lignes en plus' % (AR, tot, nrows))
+                          break
+              if AR is None:
+                  sys.exit('ERREUR : aucune zone libre assez grande (%d octets apres les load commands). Rien n\'est modifie.' % gap)
+              addr, P, tot = layout(AR, nrows)
+              if nrows < REQ:
+                  print('ATTENTION : seulement %d lignes en plus au lieu de %d (pas assez de place)' % (nrows, REQ))
+              # ecriture du code
+              for k in names_for(nrows):
+                  o = foff(addr[k])
+                  for i, w in enumerate(P[k]):
+                      data[o + 4 * i:o + 4 * i + 4] = struct.pack('<I', w)
+              # crochets : Pays -> Blitz ; Top Run -> lignes en plus
+              put(0x43E080, [b_(0x43E080, addr['HOOK1'], True)], [b_(0x43E080, 0x43FA40, True)])
+              if nrows:
+                  put(0x43EB90, [b_(0x43EB90, addr['HOOK2'], True)], [b_(0x43EB90, 0x43FA40, True)])
+              n += 1
+              print('Blitz x2 sur la ligne Pays + %d lignes en plus : OK' % nrows)
               if n == 0:
                   sys.exit('ERREUR : aucune modification dans patches.txt')
               with zipfile.ZipFile('patched.ipa', 'w') as zo:
@@ -608,13 +819,13 @@ jobs:
           EOF
       - name: Executer
         run: |
-          python3 tool.py "${{ inputs.mode }}"
+          LIGNES="${{ inputs.lignes }}" python3 tool.py "${{ inputs.mode }}"
       - name: Icone perso (ligne Blitz x2)
         if: ${{ inputs.mode == 'patch' }}
         continue-on-error: true
         run: |
           pip install UnityPy pillow
-          echo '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' | base64 -d > icon.png
+          echo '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' | base64 -d > icon.png
           cat > icon_patch.py <<'PYEOF'
           import zipfile, os, re, sys, struct
           import UnityPy
