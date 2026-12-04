@@ -435,7 +435,8 @@ jobs:
                                     (A_str(19, 31, 0x10), 0xF9000BF3, 'str'), (A_stp(20, 21, 0x10), 0xA90157F4, 'stp'),
                                     (A_mov(1, 0), 0xAA0003E1, 'mov'), (A_movz(0, 0), 0xD2800000, 'movz'),
                                     (A_movzw(3, 0xA5), 0x528014A3, 'movz w'), (A_strh(3, 0, 0x14), 0x79002803, 'strh'),
-                                    (A_strw(3, 0, 0x10), 0xB9001003, 'str w'), (A_ldrb(17, 16, 0x30), 0x3940C211, 'ldrb')):
+                                    (A_strw(3, 0, 0x10), 0xB9001003, 'str w'), (A_ldrb(17, 16, 0x30), 0x3940C211, 'ldrb'),
+                                    (A_str(31, 0, 0x30), 0xF900181F, 'str xzr')):
                   if got != want:
                       sys.exit('ERREUR : encodeur %s faux (%08X au lieu de %08X). Rien n\'est modifie.' % (nm, got, want))
               RET = 0xD65F03C0
@@ -465,13 +466,35 @@ jobs:
               ON_SLOT, OFF_SLOT = 0x2E38C78, 0x2E38C70      # textes SETTINGS_POPUP_ON / SETTINGS_POPUP_OFF
               ICON_SLOT = 0x2E3C350                         # 'settings_facebook_icon' (remplace par ton icone)
               FOFF = 0x2C                                   # octet d'interrupteur range dans la chaine tampon (apres les caracteres du titre)
+              IDX, PAR, LBL = 0x2C, 0x2E, 0x30              # Training : numero d'etat, parite du tampon, pointeur vers le label
               # chaque ligne a sa chaine tampon : un nom de bouton du jeu (litteral) dont on reecrit les caracteres avec notre titre
               BLITZ = ('Blitz', 0x2E3C318)                                    # tampon : 'countryButton'
-              ROWS = [('Training', 0x2E3C328),                                # 'languageSelectionButton'
-                      ('Theme Map', 0x2E3C338),                               # 'onlineSaveButton'
-                      ('No Coin See', 0x2E3C358),                             # 'facebookLoginButton'
-                      ('Auto Boost', 0x2E3C348),                              # 'fbLogOutButton'
+              ROWS = [('Training', 0x2E3C338),                                # 'onlineSaveButton'
+                      ('Theme Map', 0x2E3C348),                               # 'fbLogOutButton'
+                      ('No Coin See', 0x2E3C370),                             # 'reminderButton'
+                      ('Auto Boost', 0x2E3C390),                              # 'promoCodeButton'
                       ('Option 6', 0x2E3C360)]                                # 'topRunChallengersButton'
+              STORE, BUFX, BUFY = 0x2E3C3A0, 0x2E3C328, 0x2E3C358             # Training : memoire d'etat ('withdrawConsentButton') et 2 tampons de texte
+              TRAIN_TXT = ['Off', 'On', 'Row with Obstacle', 'Full Route', 'Racha Cuca', 'Train en mouvement', '3 Rows']
+              def table_words():
+                  b = b''
+                  for t in TRAIN_TXT:
+                      b += t.encode() + b'\0' * (24 - len(t))
+                  b += b'\0' * ((-len(b)) % 4)
+                  return list(struct.unpack('<%dI' % (len(b) // 4), b))
+              def mk_delegate_block(a, method_slot, class_slot, appel_slot, fn_addr, dst_off):
+                  # fabrique un delegate vers fn_addr et le range dans la fiche (x21 + dst_off)
+                  a.ldr_slot(22, 8, method_slot)
+                  a.ldr_slot(0, 8, class_slot)
+                  a.bl(0x19BE420)
+                  a.e(A_mov(23, 0))
+                  a.ldr_slot(3, 8, appel_slot)
+                  a.e(A_movz(1, 0))
+                  a.e(A_mov(2, 22))
+                  a.bl(0x683F90)
+                  a.addr_of(9, fn_addr)
+                  a.e(A_str(9, 23, 0x10))
+                  a.e(A_str(23, 21, dst_off))
               def make_pieces(addr, n):
                   P = {}
                   # (a) clic Blitz : inverse l'interrupteur x2 (octet Globals, lu par la vitesse)
@@ -513,7 +536,18 @@ jobs:
                   a.e(A_movz(2, 0))
                   a.b(0x4F34DC)
                   P['TCOM'] = a.w
-                  # titre Blitz : label.text = notre chaine (x1 = label)
+                  a = Asm(addr['OCOM'])                                 # x1 = objet de la barre, w8 = valeur (0 = barre visible)
+                  a.e(A_mov(0, 1))
+                  a.e(0x7100001F | (8 << 5))                            # cmp w8,#0
+                  a.e(0x1A9F17E1)                                       # cset w1,eq
+                  a.e(A_movz(2, 0))
+                  a.b(0xAFCA2C)                                         # SetActive(objet, visible)
+                  P['OCOM'] = a.w
+                  a = Asm(addr['OVL0'])                                 # barre de la ligne Blitz : visible si x2 desactive
+                  a.flag_ptr()
+                  a.e(A_ldrb(8, 16, FLAG))
+                  a.b(addr['OCOM'])
+                  P['OVL0'] = a.w
                   a = Asm(addr['TITLE0'])
                   a.ldr_slot(2, 8, BLITZ[1])
                   a.b(addr['TCOM'])
@@ -533,6 +567,16 @@ jobs:
                       for k, ch in enumerate(ttl):
                           a.e(A_movzw(3, ord(ch)))
                           a.e(A_strh(3, 0, 0x14 + 2 * k))
+                  if n:
+                      a.ldr_slot(0, 8, STORE)                           # memoire d'etat de Training
+                      a.e(A_ldrb(3, 0, FOFF + 1))
+                      a.e(0x7100001F | (0xA5 << 10) | (3 << 5))
+                      a.e(0x54000000 | (6 << 5))                        # b.eq +6 instructions
+                      a.e(A_movzw(3, 0xA5))
+                      a.e(A_strb(3, 0, FOFF + 1))
+                      a.e(A_strb(31, 0, IDX))
+                      a.e(A_strb(31, 0, PAR))
+                      a.e(A_str(31, 0, LBL))
                   a.e(RET)
                   P['MUTATE'] = a.w
                   # (c) crochet sur l'appel InitButton de la ligne "Pays" : Blitz remplace cette ligne
@@ -543,7 +587,7 @@ jobs:
                   a.bl(addr['MUTATE'])
                   a.ldr_slot(8, 8, ICON_SLOT)
                   a.e(A_str(8, 21, 0x38))                               # icone (nom de sprite)
-                  # clic
+                  # clic (classe Action lue directement : x28 pas encore pret ici)
                   a.ldr_slot(22, 8, 0x2E1B640)
                   a.ldr_slot(0, 8, 0x2E06028)
                   a.bl(0x19BE420)
@@ -555,30 +599,9 @@ jobs:
                   a.addr_of(9, addr['CLICK0'])
                   a.e(A_str(9, 23, 0x10))
                   a.e(A_str(23, 21, 0x28))
-                  # texte d'etat
-                  a.ldr_slot(22, 8, 0x2E1B658)
-                  a.ldr_slot(0, 8, 0x2E0A168)
-                  a.bl(0x19BE420)
-                  a.e(A_mov(23, 0))
-                  a.ldr_slot(3, 8, 0x2E1B578)
-                  a.e(A_movz(1, 0))
-                  a.e(A_mov(2, 22))
-                  a.bl(0x683F90)
-                  a.addr_of(9, addr['STATE0'])
-                  a.e(A_str(9, 23, 0x10))
-                  a.e(A_str(23, 21, 0x18))
-                  # titre
-                  a.ldr_slot(22, 8, 0x2E1B650)
-                  a.ldr_slot(0, 8, 0x2E0A168)
-                  a.bl(0x19BE420)
-                  a.e(A_mov(23, 0))
-                  a.ldr_slot(3, 8, 0x2E1B578)
-                  a.e(A_movz(1, 0))
-                  a.e(A_mov(2, 22))
-                  a.bl(0x683F90)
-                  a.addr_of(9, addr['TITLE0'])
-                  a.e(A_str(9, 23, 0x10))
-                  a.e(A_str(23, 21, 0x10))
+                  mk_delegate_block(a, 0x2E1B658, 0x2E0A168, 0x2E1B578, addr['STATE0'], 0x18)   # texte d'etat
+                  mk_delegate_block(a, 0x2E1B650, 0x2E0A168, 0x2E1B578, addr['TITLE0'], 0x10)   # titre
+                  mk_delegate_block(a, 0x2E1B648, 0x2E09D58, 0x2E1A7F8, addr['OVL0'], 0x30)     # barre (independante de Top Run)
                   a.e(A_mov(0, 20))
                   a.e(A_mov(1, 21))
                   a.bl(0x43FA40)                                        # InitButton(ligne Pays modifiee)
@@ -617,23 +640,95 @@ jobs:
                   a.e(A_ldp_post(29, 30, 0x20))
                   a.e(RET)
                   P['SCOM'] = a.w
-                  # petites fonctions propres a chaque ligne
+                  # Training : table de textes, copie ASCII -> chaine, affichage de l'etat, clic qui fait defiler
+                  P['TABLE'] = table_words()
+                  a = Asm(addr['COPY'])                                 # x0 = chaine, x1 = texte ASCII
+                  a.e(A_add(2, 0, 0x14))
+                  a.e(A_movz(3, 0))
+                  a.e(0x38401424)                                       # ldrb w4,[x1],#1
+                  a.e(0x34000000 | (4 << 5) | 4)                        # cbz w4,+4
+                  a.e(0x78002444)                                       # strh w4,[x2],#2
+                  a.e(0x11000463)                                       # add w3,w3,#1
+                  a.b(a.pc() - 16)                                      # boucle
+                  a.e(A_strw(3, 0, 0x10))                               # longueur
+                  a.e(RET)
+                  P['COPY'] = a.w
+                  a = Asm(addr['SHOW'])                                 # x0 = label
+                  a.e(A_stp_pre(29, 30, -0x30))
+                  a.e(A_add(29, 31, 0))
+                  a.e(A_stp(19, 20, 0x10))
+                  a.e(A_str(21, 31, 0x20))
+                  a.e(A_mov(19, 0))
+                  a.ldr_slot(20, 8, STORE)
+                  a.e(A_ldrb(8, 20, IDX))
+                  a.e(A_ldrb(9, 20, PAR))
+                  a.e(0x52000000 | (0 << 22) | (0 << 16) | (9 << 5) | 10)   # eor w10,w9,#1  (immediat 1)
+                  a.e(A_strb(10, 20, PAR))
+                  a.ldr_slot(21, 11, BUFX)
+                  a.ldr_slot(12, 11, BUFY)
+                  a.e(0x7100001F | (9 << 5))                            # cmp w9,#0
+                  a.e(0x9A800000 | (12 << 16) | (0 << 12) | (21 << 5) | 21)   # csel x21,x21,x12,eq
+                  a.addr_of(1, addr['TABLE'])
+                  a.e(A_movz(2, 24))
+                  a.e(0x9B000000 | (2 << 16) | (1 << 10) | (8 << 5) | 1)      # madd x1,x8,x2,x1
+                  a.e(A_mov(0, 21))
+                  a.bl(addr['COPY'])
+                  a.e(A_mov(0, 19))
+                  a.e(A_mov(1, 21))
+                  a.e(A_movz(2, 0))
+                  a.bl(0x4F34DC)                                        # label.text = texte de l'etat
+                  a.e(A_ldr(21, 31, 0x20))
+                  a.e(A_ldp(19, 20, 0x10))
+                  a.e(A_ldp_post(29, 30, 0x30))
+                  a.e(RET)
+                  P['SHOW'] = a.w
+                  # lignes
                   for i in range(n):
                       slot = ROWS[i][1]
-                      a = Asm(addr['C%d' % i])
-                      a.ldr_slot(16, 16, slot)
-                      a.b(addr['CCOM'])
-                      P['C%d' % i] = a.w
-                      a = Asm(addr['S%d' % i])
-                      a.ldr_slot(8, 8, slot)
-                      a.e(A_ldrb(2, 8, FOFF))
-                      a.b(addr['SCOM'])
-                      P['S%d' % i] = a.w
+                      if i == 0:
+                          a = Asm(addr['C0'])                           # clic Training : etat suivant puis affichage
+                          a.ldr_slot(16, 16, STORE)
+                          a.e(A_ldrb(17, 16, IDX))
+                          a.e(0x11000400 | (17 << 5) | 17)              # add w17,w17,#1
+                          a.e(0x7100001F | (7 << 10) | (17 << 5))       # cmp w17,#7
+                          a.e(0x1A800000 | (17 << 16) | (31 << 5) | 17) # csel w17,wzr,w17,eq
+                          a.e(A_strb(17, 16, IDX))
+                          a.e(A_ldr(0, 16, LBL))
+                          a.e(0xB4000000 | (2 << 5) | 0)                # cbz x0,+2
+                          a.b(addr['SHOW'])
+                          a.e(RET)
+                          P['C0'] = a.w
+                          a = Asm(addr['S0'])                           # texte Training : garde le label puis affiche l'etat
+                          a.ldr_slot(8, 8, STORE)
+                          a.e(A_str(1, 8, LBL))
+                          a.e(A_mov(0, 1))
+                          a.b(addr['SHOW'])
+                          P['S0'] = a.w
+                          a = Asm(addr['O0'])                           # barre Training : visible si Off
+                          a.ldr_slot(8, 8, STORE)
+                          a.e(A_ldrb(8, 8, IDX))
+                          a.b(addr['OCOM'])
+                          P['O0'] = a.w
+                      else:
+                          a = Asm(addr['C%d' % i])
+                          a.ldr_slot(16, 16, slot)
+                          a.b(addr['CCOM'])
+                          P['C%d' % i] = a.w
+                          a = Asm(addr['S%d' % i])
+                          a.ldr_slot(8, 8, slot)
+                          a.e(A_ldrb(2, 8, FOFF))
+                          a.b(addr['SCOM'])
+                          P['S%d' % i] = a.w
+                          a = Asm(addr['O%d' % i])
+                          a.ldr_slot(8, 8, slot)
+                          a.e(A_ldrb(8, 8, FOFF))
+                          a.b(addr['OCOM'])
+                          P['O%d' % i] = a.w
                       a = Asm(addr['T%d' % i])
                       a.ldr_slot(2, 8, slot)
                       a.b(addr['TCOM'])
                       P['T%d' % i] = a.w
-                  # fabrique une ligne copie de la ligne Top Run (x0 = clic, x1 = etat, x2 = titre)
+                  # fabrique une ligne copie de la ligne Top Run (x0 = clic, x1 = etat, x2 = titre, x3 = barre)
                   a = Asm(addr['MKROW'])
                   a.e(A_stp_pre(29, 30, -0x50))
                   a.e(A_add(29, 31, 0))
@@ -641,6 +736,7 @@ jobs:
                   a.e(A_stp(22, 23, 0x20))
                   a.e(A_stp(0, 1, 0x30))
                   a.e(A_str(2, 31, 0x40))
+                  a.e(A_str(3, 31, 0x48))
                   a.e(A_ldr(20, 19, 0x98))                              # parent
                   a.e(A_ldr(21, 19, 0x68))                              # modele
                   a.e(A_mov(0, 21))
@@ -670,35 +766,21 @@ jobs:
                   a.e(A_ldr(9, 31, 0x30))
                   a.e(A_str(9, 23, 0x10))
                   a.e(A_str(23, 21, 0x28))
-                  # titre
-                  a.ldr_slot(22, 8, 0x2E1B650)
-                  a.ldr_slot(0, 8, 0x2E0A168)
-                  a.bl(0x19BE420)
-                  a.e(A_mov(23, 0))
-                  a.ldr_slot(3, 8, 0x2E1B578)
-                  a.e(A_movz(1, 0))
-                  a.e(A_mov(2, 22))
-                  a.bl(0x683F90)
-                  a.e(A_ldr(9, 31, 0x40))
-                  a.e(A_str(9, 23, 0x10))
-                  a.e(A_str(23, 21, 0x10))
-                  # texte d'etat
-                  a.ldr_slot(22, 8, 0x2E1B658)
-                  a.ldr_slot(0, 8, 0x2E0A168)
-                  a.bl(0x19BE420)
-                  a.e(A_mov(23, 0))
-                  a.ldr_slot(3, 8, 0x2E1B578)
-                  a.e(A_movz(1, 0))
-                  a.e(A_mov(2, 22))
-                  a.bl(0x683F90)
-                  a.e(A_ldr(9, 31, 0x38))
-                  a.e(A_str(9, 23, 0x10))
-                  a.e(A_str(23, 21, 0x18))
-                  # delegate d'icone de la ligne Top Run (deja cree)
-                  a.e(A_ldr(8, 24, 0))
-                  a.e(A_ldr(8, 8, 0xB8))
-                  a.e(A_ldr(9, 8, 0xD0))
-                  a.e(A_str(9, 21, 0x30))
+                  # titre, texte d'etat, barre : delegates vers nos fonctions (adresses lues dans la pile)
+                  for method_slot, class_slot, appel_slot, off_stack, dst in ((0x2E1B650, 0x2E0A168, 0x2E1B578, 0x40, 0x10),
+                                                                            (0x2E1B658, 0x2E0A168, 0x2E1B578, 0x38, 0x18),
+                                                                            (0x2E1B648, 0x2E09D58, 0x2E1A7F8, 0x48, 0x30)):
+                      a.ldr_slot(22, 8, method_slot)
+                      a.ldr_slot(0, 8, class_slot)
+                      a.bl(0x19BE420)
+                      a.e(A_mov(23, 0))
+                      a.ldr_slot(3, 8, appel_slot)
+                      a.e(A_movz(1, 0))
+                      a.e(A_mov(2, 22))
+                      a.bl(0x683F90)
+                      a.e(A_ldr(9, 31, off_stack))
+                      a.e(A_str(9, 23, 0x10))
+                      a.e(A_str(23, 21, dst))
                   a.e(A_mov(0, 20))
                   a.e(A_mov(1, 21))
                   a.bl(0x43FA40)                                        # InitButton(nouvelle ligne)
@@ -716,17 +798,18 @@ jobs:
                       a.addr_of(0, addr['C%d' % i])
                       a.addr_of(1, addr['S%d' % i])
                       a.addr_of(2, addr['T%d' % i])
+                      a.addr_of(3, addr['O%d' % i])
                       a.bl(addr['MKROW'])
                   a.e(A_ldp_post(29, 30, 0x20))
                   a.e(RET)
                   P['HOOK2'] = a.w
                   return P
               def names_for(n):
-                  nm = ['CLICK0', 'STATE0', 'TCOM', 'TITLE0', 'MUTATE', 'HOOK1']
+                  nm = ['CLICK0', 'STATE0', 'TCOM', 'OCOM', 'OVL0', 'TITLE0', 'MUTATE', 'HOOK1']
                   if n:
-                      nm += ['CCOM', 'SCOM', 'MKROW', 'HOOK2']
+                      nm += ['CCOM', 'SCOM', 'TABLE', 'COPY', 'SHOW', 'MKROW', 'HOOK2']
                       for i in range(n):
-                          nm += ['C%d' % i, 'S%d' % i, 'T%d' % i]
+                          nm += ['C%d' % i, 'S%d' % i, 'T%d' % i, 'O%d' % i]
                   return nm
               def layout(base, n):
                   names = names_for(n)
